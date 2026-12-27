@@ -2,6 +2,25 @@
 void testLocomotion(int id){
     using Mode=Walk::State;
     Ride r; r.reset(id);
+    {
+        Walk w;
+        Ride parked=r;
+        assert(w.canDismount(parked));
+        for(double speed:{-.35,.35,4.}){
+            parked.s.speed=speed;
+            assert(!w.canDismount(parked));
+            w.toggle(parked);
+            assert(!w.active());
+        }
+        parked.s.speed=0;
+        parked.s.input.stance=Stance::Knee;
+        assert(!w.canDismount(parked));
+        parked.s.input.stance=Stance::Seat;
+        parked.s.crashed=true;
+        assert(!w.canDismount(parked));
+        w.toggle(r);
+        assert(w.active() && !w.canDismount(r));
+    }
     Scene g; g.model=id; g.authoredRider=true;
     Camera cam;
     bool seen[int(Mode::Mount)+1]{};

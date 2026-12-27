@@ -4,14 +4,16 @@
 #include "GameFramework/GameModeBase.h"
 #include "GameFramework/HUD.h"
 #include "Walk.h"
-#include "Workshop.h"
 #include "RearlinePawn.generated.h"
 
 class UProceduralMeshComponent;
 class UStaticMeshComponent;
 class USkeletalMeshComponent;
 class UMaterialInterface;
-class UAudioComponent;
+class URearlineAudioComponent;
+class URearlineVfxComponent;
+class URearlineWorkshopComponent;
+class URearlineQaComponent;
 class USoundWave;
 
 UCLASS(Blueprintable)
@@ -60,9 +62,23 @@ public:
 
 private:
     friend class ARearlineHUD;
+    friend class URearlineAudioComponent;
+    friend class URearlineVfxComponent;
+    friend class URearlineWorkshopComponent;
+    friend class URearlineQaComponent;
+    // Owned default subobjects. Keep lookups out of the unversioned cooked BP_Rider layout.
+    TWeakObjectPtr<URearlineAudioComponent> Audio;
+    TWeakObjectPtr<URearlineVfxComponent> Vfx;
+    TWeakObjectPtr<URearlineWorkshopComponent> Workshop;
+#if !UE_BUILD_SHIPPING
+    TWeakObjectPtr<URearlineQaComponent> Qa;
+#endif
+    void TickPlayer(APlayerController* PC, float DeltaSeconds);
+    void ToggleWalk();
+    bool bR3Walk=false;
     enum class Panel { Ride, Home, Garage, Display, Control, Audio, Quit, Keys, Extra, Video, Paint };
     Panel Page=Panel::Ride;
-    int32 Row=0, BikeId=0, BeforeBike=0, ReviewFrame=-1;
+    int32 Row=0, BikeId=0, BeforeBike=0;
     rl::Ride BeforeRide;
     rl::View BeforeView;
     float Motor=1.f, Wind=1.f, Hits=1.f, Blur=.14f, Look=1.f;
@@ -79,7 +95,6 @@ private:
     void Accept();
     void Back();
     void Preview();
-    void PauseAudio(bool Pause);
     bool MenuInput(APlayerController* PC,float Dt);
     TArray<FString> Rows() const;
     FString RowValue(int I) const;
@@ -94,50 +109,17 @@ private:
     TArray<TObjectPtr<UStaticMeshComponent>> ModelParts;
     UPROPERTY(Transient)
     TArray<TObjectPtr<UStaticMeshComponent>> Gear;
-    UPROPERTY(Transient)
-    TArray<TObjectPtr<UAudioComponent>> Loops;
-    UPROPERTY(Transient)
-    TArray<TObjectPtr<USoundWave>> Impacts;
-    UPROPERTY(Transient)
-    TArray<TObjectPtr<USoundWave>> Jog;
-    UPROPERTY(Transient)
-    TArray<TObjectPtr<USoundWave>> Motorcycle;
-    UPROPERTY(Transient)
-    TObjectPtr<UAudioComponent> Overrun;
-    double PipeLoad=0;
-    void SelectExhaust(bool bScooter);
-    int32 TestFrame = -1;
-    int32 StudioFrame = -1;
-    int32 PerfFrame = -1;
-    double AudioCheckTime = -1.;
-    double LastSample=0;
-    TArray<double> FrameTimes;
-    void SetupTrack();
-    UPROPERTY(Transient)
-    TObjectPtr<UProceduralMeshComponent> Flecks;
-    TWeakObjectPtr<UProceduralMeshComponent> Plume;
-    TWeakObjectPtr<UAudioComponent> TyreAudio;
-    struct FPuff { rl::Vec Origin, Drift; double Born,Strength,Seed; };
-    TArray<FPuff> Puffs;
-    double NextCloud=0;
-    int32 DriveFrame=-1;
-    void UpdateSmoke();
-    void UpdateScrape();
+
+    int32 RiderChoice=0,LoadedRider=0,SkinCount=0,IndexCount=0;
+    TArray<uint8> SkinData;
+    bool LoadRider(int32 Choice);
+    void PoseRider();
     void SetupGear();
     void UpdateGear();
-    void SetupSound();
-    void UpdateSound(bool bLanded, bool bCrash);
     bool bDetailedScooter = false;
     TArray<FVector> UpdatePositions;
     TArray<FVector> UpdateNormals;
-    FWorkshop Shop;
-    int Audit=-1;
-    void BuildFinish();
-    void PaintFinish();
-    void FlexTail();
     rl::Walk Walker,Parked;
-    TWeakObjectPtr<UAudioComponent> FX[4];
-    double SoundRev=0,SmokeAge=0,GrindGain=0;
     rl::Ride Simulation;
     rl::Scene Geometry;
     rl::View View;

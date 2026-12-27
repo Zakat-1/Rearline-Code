@@ -1,7 +1,15 @@
+#include "RearlineWorkshopComponent.h"
+#include "RearlinePawn.h"
+#include "RearlinePaint.h"
+#include "Misc/ConfigCacheIni.h"
 #include "KismetProceduralMeshLibrary.h"
 #include "StaticMeshResources.h"
+#include "ProceduralMeshComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
+#include "Materials/MaterialInstanceDynamic.h"
+
 namespace {
-const TCHAR* FinishNames[]={TEXT("Пластик"),TEXT("Рама"),TEXT("Диски"),TEXT("Ступицы"),TEXT("Руль"),TEXT("Бугель"),TEXT("Подножки"),TEXT("Сиденье"),TEXT("Крылья"),TEXT("Защита"),TEXT("Вилка"),TEXT("Выхлоп"),TEXT("Акцент")};
 // Vehicles use joined meshes. Split in component space (centimetres), retaining UV seams.
 int PaintGroup(int Id,int Piece,const FString& Name,FVector P){
     double X=P.X,Y=FMath::Abs(P.Y),Z=P.Z;
@@ -68,20 +76,21 @@ void FWorkshop::Save(int Id,int Action){
     }
     Config(true);
 }
-void ARearlinePawn::BuildFinish(){
+void URearlineWorkshopComponent::BuildFinish(){
+    auto& Bike = *CastChecked<ARearlinePawn>(GetOwner());
     for(auto M:Shop.Pieces)if(M.IsValid())M->DestroyComponent();
     Shop.Pieces.Reset();Shop.Slices.Reset();Shop.LastFlex=-1;
-    const auto& Spec=Shop.Current[BikeId];
+    const auto& Spec=Shop.Current[Bike.BikeId];
     bool Custom=!Spec.Rail;
     for(auto C:Spec.Paint)Custom|=C.A>0;
-    if(!Custom && Page!=Panel::Paint)return;
-    for(int PartId=rl::Chassis;PartId<=(BikeId?rl::FrontWheel:rl::Moving);++PartId){
-        UStaticMeshComponent* Obj=BikeId?(ImportedActive?Imported[(BikeId-1)*5+PartId-1].Get():nullptr):(bDetailedScooter?ModelParts[PartId].Get():nullptr);
+    if(!Custom && Bike.Page!=ARearlinePawn::Panel::Paint)return;
+    for(int PartId=rl::Chassis;PartId<=(Bike.BikeId?rl::FrontWheel:rl::Moving);++PartId){
+        UStaticMeshComponent* Obj=Bike.BikeId?(Bike.ImportedActive?Bike.Imported[(Bike.BikeId-1)*5+PartId-1].Get():nullptr):(Bike.bDetailedScooter?Bike.ModelParts[PartId].Get():nullptr);
         if(!Obj||!Obj->GetStaticMesh())continue;
         UStaticMesh* Asset=Obj->GetStaticMesh();
         if(!Asset->bAllowCPUAccess||!Asset->GetRenderData())continue;
-        UProceduralMeshComponent* Mesh=NewObject<UProceduralMeshComponent>(this);
-        Mesh->SetupAttachment(Parts[PartId]);Mesh->SetRelativeTransform(Obj->GetRelativeTransform());
+        UProceduralMeshComponent* Mesh=NewObject<UProceduralMeshComponent>(GetOwner());
+        Mesh->SetupAttachment(Bike.Parts[PartId]);Mesh->SetRelativeTransform(Obj->GetRelativeTransform());
         Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);Mesh->SetCanEverAffectNavigation(false);Mesh->RegisterComponent();
         Shop.Pieces.Add(Mesh);
         const auto& Sections=Asset->GetRenderData()->LODResources[0].Sections;
@@ -97,7 +106,7 @@ void ARearlinePawn::BuildFinish(){
             TArray<FBox> Bounds;
             TArray<double> Outer;
             auto Root=[&](int A){while(A!=Parent[A]){Parent[A]=Parent[Parent[A]];A=Parent[A];}return A;};
-            if(BikeId){
+            if(Bike.BikeId){
                 for(int K=0;K<V.Num();++K){Parent.Add(K);Bounds.Add(FBox(ForceInit));Outer.Add(0.);}
                 TMap<FIntVector,int> Weld;
                 for(int K=0;K<V.Num();++K){
@@ -114,15 +123,15 @@ void ARearlinePawn::BuildFinish(){
                 }
             }
             for(int K=0;K+2<Tri.Num();K+=3){
-                int A=BikeId?Root(Tri[K]):0;
-                FVector Center=BikeId?Bounds[A].GetCenter():(V[Tri[K]]+V[Tri[K+1]]+V[Tri[K+2]])/3.;
-                int G=PaintGroup(BikeId,PartId,Name,Center);
-                if(BikeId && (PartId==rl::FrontWheel||PartId==rl::RearWheel)){
-                    double Rim=BikeId==2?24.8:(PartId==rl::FrontWheel?29.:26.);
-                    if(BikeId==2)G=Name.EndsWith(TEXT("42M"))?(Outer[A]<8.?3:2):Outer[A]<7.?3:-1;
+                int A=Bike.BikeId?Root(Tri[K]):0;
+                FVector Center=Bike.BikeId?Bounds[A].GetCenter():(V[Tri[K]]+V[Tri[K+1]]+V[Tri[K+2]])/3.;
+                int G=PaintGroup(Bike.BikeId,PartId,Name,Center);
+                if(Bike.BikeId && (PartId==rl::FrontWheel||PartId==rl::RearWheel)){
+                    double Rim=Bike.BikeId==2?24.8:(PartId==rl::FrontWheel?29.:26.);
+                    if(Bike.BikeId==2)G=Name.EndsWith(TEXT("42M"))?(Outer[A]<8.?3:2):Outer[A]<7.?3:-1;
                     else G=Outer[A]>Rim?-1:Outer[A]<9.?3:Outer[A]<17.?-1:2;
                 }
-                if(BikeId==1 && PartId==rl::Chassis){
+                if(Bike.BikeId==1 && PartId==rl::Chassis){
                     // Both YZ textures use the same UV layout. Coordinates below are in 1/256 atlas units.
                     auto Sample=(UV[Tri[K]]+UV[Tri[K+1]]+UV[Tri[K+2]])*(256./3.);
                     auto Pos=(V[Tri[K]]+V[Tri[K+1]]+V[Tri[K+2]])/3.;
@@ -133,8 +142,8 @@ void ARearlinePawn::BuildFinish(){
                     else if(Pos.Z>65 && Vt<=110 && U<164)G=0;
                     else if(G==0||G==8||G==7||G==12)G=1;
                 }
-                if(BikeId==1&&PartId==rl::Steering&&Center.X>130.&&Center.Z<105.)G=8;
-                if(BikeId==2 && PartId==rl::Chassis){
+                if(Bike.BikeId==1&&PartId==rl::Steering&&Center.X>130.&&Center.Z<105.)G=8;
+                if(Bike.BikeId==2 && PartId==rl::Chassis){
                     if(Name.EndsWith(TEXT("07M")))G=0;
                     if(Name.EndsWith(TEXT("08M")))G=12;
                 }
@@ -157,7 +166,7 @@ void ARearlinePawn::BuildFinish(){
                 if(G>=0){
                     auto& Piece=Shop.Slices.AddDefaulted_GetRef();
                     Piece.Mesh=Mesh;Piece.Index=Index;Piece.Group=G;Piece.Original=Original;
-                    if(BikeId==1&&PartId==rl::Chassis&&G==8)
+                    if(Bike.BikeId==1&&PartId==rl::Chassis&&G==8)
                         for(auto& A:S.ProcVertexBuffer)Piece.Rest.Add(A.Position);
                 }
                 ++Index;
@@ -173,13 +182,14 @@ void ARearlinePawn::BuildFinish(){
             for(auto Pt:Slice.Rest)if(Pt.X<Box.Min.X+.2){UE_LOG(LogTemp,Display,TEXT("TIP %s"),*Pt.ToString());break;}
         }
     }
-    UE_LOG(LogTemp,Display,TEXT("FINISH bike=%d slices=%d rail=%d mask=%x"),BikeId,Shop.Slices.Num(),Spec.Rail,Mask);
+    UE_LOG(LogTemp,Display,TEXT("FINISH bike=%d slices=%d rail=%d mask=%x"),Bike.BikeId,Shop.Slices.Num(),Spec.Rail,Mask);
     PaintFinish();
 }
-void ARearlinePawn::PaintFinish(){
+void URearlineWorkshopComponent::PaintFinish(){
+    auto& Bike = *CastChecked<ARearlinePawn>(GetOwner());
     auto* Mat=LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/Rearline/Drive/M_Refinish.M_Refinish"));
     if(!Mat)return;
-    auto& Spec=Shop.Current[BikeId];
+    auto& Spec=Shop.Current[Bike.BikeId];
     for(auto& Piece:Shop.Slices){
         int G=Piece.Group;
         auto C=Spec.Paint[G];
@@ -190,17 +200,19 @@ void ARearlinePawn::PaintFinish(){
         Piece.Color->SetScalarParameterValue(TEXT("Finish"),G==7?.72f:.26f);
         Piece.Mesh->SetMaterial(Piece.Index,Piece.Color.Get());
     }
-    if(BikeId && Spec.Rail){
+    if(Bike.BikeId && Spec.Rail){
         if(Spec.Paint[5].A){
-            auto* Tube=UMaterialInstanceDynamic::Create(Mat,this);
-            Tube->SetVectorParameterValue(TEXT("Tint"),FLinearColor::FromSRGBColor(Spec.Paint[5]));
-            Parts[rl::Chassis]->SetMaterial(0,Tube);
-        }else Parts[rl::Chassis]->SetMaterial(0,Surface);
+            if(!RailMaterial) RailMaterial=UMaterialInstanceDynamic::Create(Mat,this);
+            if(!RailMaterial) return;
+            RailMaterial->SetVectorParameterValue(TEXT("Tint"),FLinearColor::FromSRGBColor(Spec.Paint[5]));
+            Bike.Parts[rl::Chassis]->SetMaterial(0,RailMaterial);
+        }else Bike.Parts[rl::Chassis]->SetMaterial(0,Bike.Surface);
     }
 }
-void ARearlinePawn::FlexTail(){
-    if(BikeId!=1||Simulation.rail)return;
-    double Flex=Simulation.s.flex,Wear=Simulation.wear;
+void URearlineWorkshopComponent::FlexTail(){
+    auto& Bike = *CastChecked<ARearlinePawn>(GetOwner());
+    if(Bike.BikeId!=1||Bike.Simulation.rail)return;
+    double Flex=Bike.Simulation.s.flex,Wear=Bike.Simulation.wear;
     if(FMath::Abs(Flex-Shop.LastFlex)<.003 && FMath::Abs(Wear-Shop.LastWear)<.001)return;
     Shop.LastFlex=Flex;Shop.LastWear=Wear;
     for(auto& Piece:Shop.Slices)if(Piece.Rest.Num()){
@@ -213,17 +225,6 @@ void ARearlinePawn::FlexTail(){
         }
         Piece.Mesh->UpdateMeshSection(Piece.Index,Points,TArray<FVector>(),TArray<FVector2D>(),TArray<FColor>(),TArray<FProcMeshTangent>());
     }
-}
-namespace {
-struct FChip { uint32 RGB;const TCHAR* Name; FColor Value()const{return FColor(RGB>>16,(RGB>>8)&255,RGB&255,255);} };
-const FChip Chips[]={
-{0xf6f7f2,TEXT("Фарфор")},{0xc7d0de,TEXT("Серебро")},{0x808990,TEXT("Титан")},{0x464f58,TEXT("Графит")},{0x171b23,TEXT("Уголь")},{0x050608,TEXT("Чёрный")},{0x937461,TEXT("Бронза")},{0xe9c581,TEXT("Шампань")},
-{0x921e3a,TEXT("Вишня")},{0xe21a36,TEXT("Рубин")},{0xff4332,TEXT("Коралл")},{0xff700d,TEXT("Апельсин")},{0xffaa09,TEXT("Янтарь")},{0xffdc27,TEXT("Лимон")},{0xc5f436,TEXT("Лайм")},{0x45ce6e,TEXT("Зелёный")},
-{0x075542,TEXT("Малахит")},{0x02af84,TEXT("Нефрит")},{0x1de4d9,TEXT("Бирюза")},{0x67ccff,TEXT("Лёд")},{0x0689f0,TEXT("Лазурь")},{0x1644ef,TEXT("Кобальт")},{0x17247a,TEXT("Индиго")},{0x131936,TEXT("Полночь")},
-{0x512588,TEXT("Слива")},{0x8138ed,TEXT("Аметист")},{0xb59af4,TEXT("Лаванда")},{0xe331d8,TEXT("Орхидея")},{0xfc347f,TEXT("Фуксия")},{0xff9fa7,TEXT("Сакура")},{0xd8b898,TEXT("Песок")},{0x68764d,TEXT("Хаки")}};
-FColor MixPaint(float H,float S,float V){
-    return FLinearColor(H,S,V,1).HSVToLinearRGB().ToFColor(false);
-}
 }
 FString FWorkshop::ColorName()const{return Swatch<0?(Swatch==-1?TEXT("Заводской"):TEXT("Свой цвет")):Chips[Swatch].Name;}
 void FWorkshop::Select(int NewPart,int Bike){

@@ -1,3 +1,23 @@
+#include "RearlinePawn.h"
+#include "RearlineAudioComponent.h"
+#include "RearlineWorkshopComponent.h"
+#include "RearlinePaint.h"
+#include "CanvasItem.h"
+#include "Engine/Engine.h"
+#include "Engine/Font.h"
+#include "Styling/CoreStyle.h"
+#include "Misc/ConfigCacheIni.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
+#include "GameFramework/GameUserSettings.h"
+#include "Engine/Canvas.h"
+#include "Engine/World.h"
+#include "GameFramework/PlayerController.h"
+#include "InputCoreTypes.h"
+#include "ProceduralMeshComponent.h"
+#include "Kismet/KismetSystemLibrary.h"
+
+const TCHAR* FinishNames[]={TEXT("Пластик"),TEXT("Рама"),TEXT("Диски"),TEXT("Ступицы"),TEXT("Руль"),TEXT("Бугель"),TEXT("Подножки"),TEXT("Сиденье"),TEXT("Крылья"),TEXT("Защита"),TEXT("Вилка"),TEXT("Выхлоп"),TEXT("Акцент")};
 // Player-facing settings and pause state. Simulation steps never consume menu input.
 namespace {
 struct FInstrumentText : public FCanvasTextItem {
@@ -42,7 +62,7 @@ static const TArray<FRideKey>& RideKeys(){
         {EKeys::K,TEXT("Перепрыжки")},
         {EKeys::P,TEXT("Круг на упоре")},
         {EKeys::Seven,TEXT("Боком")},
-        {EKeys::Eight,TEXT("Высоко на коленях")},
+        {EKeys::Eight,TEXT("Голень поперёк седла")},
         {EKeys::LeftControl,TEXT("Присед / касание рукой")},
         {EKeys::C,TEXT("Камера / присед")},
         {EKeys::B,TEXT("Вид сбоку")},
@@ -101,6 +121,7 @@ void ARearlinePawn::StoreOptions(bool Write){
         if(Write) GConfig->SetBool(Section,Key,Value,GGameUserSettingsIni);
         else GConfig->GetBool(Section,Key,Value,GGameUserSettingsIni);
     };
+    float Avatar=RiderChoice;Number(TEXT("Rider"),Avatar,0,2);RiderChoice=int(Avatar);
     float Angle=View.mode;Number(TEXT("CameraMode"),Angle,0,5); View.mode=int(Angle);
     Number(TEXT("Fov"),FieldOfView,45,95);Number(TEXT("Horizon"),HorizonStability,0,1);
     Number(TEXT("Response"),InputResponse,.4,2);Number(TEXT("Look"),Look,.2,2);
@@ -124,7 +145,7 @@ void ARearlinePawn::StoreOptions(bool Write){
 }
 TArray<FString> ARearlinePawn::Rows() const {
     switch(Page){
-    case Panel::Home:return {TEXT("Продолжить"),TEXT("Гараж"),TEXT("Начать заново"),TEXT("Графика"),TEXT("Управление и камера"),TEXT("Звук"),TEXT("Выйти из игры")};
+    case Panel::Home:return {TEXT("Продолжить"),TEXT("Гараж"),TEXT("Начать заново"),TEXT("Графика"),TEXT("Управление и камера"),TEXT("Звук"),TEXT("Персонаж"),TEXT("Выйти из игры")};
     case Panel::Garage:return {Models[0],Models[1],Models[2]};
     case Panel::Display:return {TEXT("Общее качество"),TEXT("Режим экрана"),TEXT("Разрешение"),TEXT("Лимит FPS"),TEXT("Вертикальная синхр."),TEXT("Текстуры"),TEXT("Тени"),TEXT("Освещение"),TEXT("Отражения"),TEXT("Детали графики")};
     case Panel::Control:return {TEXT("Помощь в езде"),TEXT("Отклик управления"),TEXT("Чувствительность мыши"),TEXT("Угол обзора"),TEXT("Стабилизация"),TEXT("Телеметрия"),TEXT("Подсказки"),TEXT("Камера"),TEXT("Клавиши"),TEXT("Точная настройка")};
@@ -193,32 +214,27 @@ FString ARearlinePawn::RowValue(int I) const {
     }
     return {};
 }
-void ARearlinePawn::PauseAudio(bool Pause){
-    for(auto& F:FX)if(F.IsValid())F->SetPaused(Pause);
-    for(auto& L:Loops)if(L)L->SetPaused(Pause);
-    if(Overrun)Overrun->SetPaused(Pause);
-    if(TyreAudio.IsValid())TyreAudio->SetPaused(Pause);
-}
 void ARearlinePawn::Preview(){
-    BikeId=Row;View.inspect=true;RestartRide(Row==0);PauseAudio(true);
+    BikeId=Row;View.inspect=true;RestartRide(Row==0);Audio->PauseAudio(true);
 }
 void ARearlinePawn::ShowPanel(Panel Target){
     auto* PC=Cast<APlayerController>(GetController());
     Page=Target;Row=0;
     if(Target==Panel::Ride){
-        PC->bShowMouseCursor=false;PC->SetInputMode(FInputModeGameOnly());PauseAudio(false);
+        PC->bShowMouseCursor=false;PC->SetInputMode(FInputModeGameOnly());Audio->PauseAudio(false);
         StoreOptions(true);
     }else{
         PC->bShowMouseCursor=true;
         PC->SetInputMode(FInputModeGameAndUI().SetHideCursorDuringCapture(false).SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock));
         PC->GetMousePosition(PointerX,PointerY);
-        PauseAudio(true);
+        Audio->PauseAudio(true);
         if(Target==Panel::Garage){
             Parked=Walker;BeforeRide=Simulation;BeforeView=View;BeforeBike=BikeId;Row=BikeId;Preview();
         }
     }
 }
 void ARearlinePawn::Back(){
+    auto& Shop=Workshop->State();
     if(Page==Panel::Paint){Shop.Config(true);Page=Panel::Garage;Row=BikeId;Preview();return;}
     if(Page==Panel::Home){ ShowPanel(Panel::Ride);return; }
     if(Page==Panel::Keys||Page==Panel::Extra||Page==Panel::Video){
@@ -230,9 +246,14 @@ void ARearlinePawn::Back(){
         BikeId=BeforeBike;RestartRide(BikeId==0);Simulation=BeforeRide;Simulation.rail=Geometry.rail;Walker=Parked;View=BeforeView;Pose(0);
     }
     ShowPanel(Panel::Home);
-    Row=Prior==Panel::Garage?1:Prior==Panel::Display?3:Prior==Panel::Control?4:Prior==Panel::Audio?5:6;
+    Row=Prior==Panel::Garage?1:Prior==Panel::Display?3:Prior==Panel::Control?4:Prior==Panel::Audio?5:7;
 }
 void ARearlinePawn::Adjust(int D){
+    if(Page==Panel::Home&&Row==6){
+        int Next=Cycle(RiderChoice,D,3);
+        if(LoadRider(Next)){RiderChoice=Next;Pose(0);StoreOptions(true);}
+        return;
+    }
     if(Page==Panel::Garage){ Row=Cycle(Row,D,3);Preview();return; }
     if(Page==Panel::Keys){
         if(!Row)KeyGroup=Cycle(KeyGroup,D,(RideKeys().Num()+7)/8);
@@ -304,12 +325,13 @@ void ARearlinePawn::Adjust(int D){
     }
 }
 void ARearlinePawn::Accept(){
+    auto& Shop=Workshop->State();
     if(Page==Panel::Paint){
         if(Row<6)return;
         if(Row!=6 && !Shop.Names[BikeId].IsValidIndex(Shop.Slot))return;
         if(Row==6||Row==8){Shop.Draft.Empty();Shop.Editing=Row;return;}
         Shop.Save(BikeId,Row);
-        if(Row==7){Shop.Select(Shop.Part,BikeId);RestartRide(!BikeId);PauseAudio(true);}
+        if(Row==7){Shop.Select(Shop.Part,BikeId);RestartRide(!BikeId);Audio->PauseAudio(true);}
         return;
     }
     if(Page==Panel::Home){
@@ -320,7 +342,8 @@ void ARearlinePawn::Accept(){
         case 3:ShowPanel(Panel::Display);break;
         case 4:ShowPanel(Panel::Control);break;
         case 5:ShowPanel(Panel::Audio);break;
-        case 6:ShowPanel(Panel::Quit);break;
+        case 6:Adjust(1);break;
+        case 7:ShowPanel(Panel::Quit);break;
         }
     }else if(Page==Panel::Garage){
         View=BeforeView;View.inspect=false;BikeId=Row;
@@ -332,32 +355,8 @@ void ARearlinePawn::Accept(){
     }else Adjust(1);
 }
 bool ARearlinePawn::MenuInput(APlayerController* PC,float Dt){
+    auto& Shop=Workshop->State();
     auto Edge=[PC](FKey Key){return PC->WasInputKeyJustPressed(Key);};
-#if !UE_BUILD_SHIPPING
-    if(ReviewFrame>=0){
-        int F=++ReviewFrame;
-        if(F==105)ShowPanel(Panel::Home);
-        if(F==149){Row=1;Accept();Row=1;Preview();}
-        if(F==197){Row=2;Preview();}
-        if(F==246)Accept();
-        if(F==327){ShowPanel(Panel::Home);Row=3;Accept();}
-        if(F==371){Back();Row=1;Accept();Row=1;Preview();Accept();}
-        if(F==94||F==144||F==190||F==239||F==320||F==365||F==454){
-            UE_LOG(LogTemp,Display,TEXT("MENU_QA frame=%d page=%d bike=%d imported=%d time=%.4f"),F,int(Page),BikeId,ImportedActive,Simulation.s.elapsed);
-            FScreenshotRequest::RequestScreenshot(false);
-        }
-        if(F==457){
-            const auto Time=Simulation.s.elapsed;
-            const auto Speed=Simulation.s.speed;
-            ShowPanel(Panel::Home);Row=1;Accept();Row=2;Preview();Back();
-            const bool Restored=Page==Panel::Home && BikeId==1 && ImportedActive && Simulation.s.elapsed==Time && Simulation.s.speed==Speed;
-            UE_LOG(LogTemp,Display,TEXT("MENU_QA garage_restore=%d"),int(Restored));
-            Back();
-        }
-        if(F==462){ShowPanel(Panel::Home);Row=6;Accept();Row=1;Accept();}
-        return Page!=Panel::Ride;
-    }
-#endif
     bool Escape=Edge(EKeys::Escape)||Edge(EKeys::Gamepad_Special_Right);
     if(Page==Panel::Ride){
         if(!Escape)return false;
@@ -375,7 +374,7 @@ bool ARearlinePawn::MenuInput(APlayerController* PC,float Dt){
         return true;
     }
     if(Page==Panel::Garage && (Edge(EKeys::F)||Edge(EKeys::Gamepad_FaceButton_Top))){
-        Page=Panel::Paint;Shop.Slot=0;Shop.Library=false;Shop.Drag=0;Shop.Select(0,BikeId);Row=5;RestartRide(!BikeId);PauseAudio(true);return true;
+        Page=Panel::Paint;Shop.Slot=0;Shop.Library=false;Shop.Drag=0;Shop.Select(0,BikeId);Row=5;RestartRide(!BikeId);Audio->PauseAudio(true);return true;
     }
     if(Page==Panel::Paint){
         if(Shop.Editing){
@@ -422,13 +421,13 @@ bool ARearlinePawn::MenuInput(APlayerController* PC,float Dt){
         int Step=UD+(MX<404?Wheel:0)+int(Edge(EKeys::E)||Edge(EKeys::Gamepad_RightShoulder))-int(Edge(EKeys::Q)||Edge(EKeys::Gamepad_LeftShoulder));
         if(Click&&Hit(28,151,352,51))Step=MX<204?-1:1;
         if(Step)Shop.Select(Shop.Part+Step,BikeId);
-        auto Rail=[&](){LookSpec.Rail=!LookSpec.Rail;RestartRide(!BikeId);PauseAudio(true);};
+        auto Rail=[&](){LookSpec.Rail=!LookSpec.Rail;RestartRide(!BikeId);Audio->PauseAudio(true);};
         if(Edge(EKeys::B)||(Click&&Hit(28,541,352,43)))Rail();
         if(Edge(EKeys::R)||(Click&&Hit(208,591,172,40))){
-            LookSpec=FFinishSpec{};RestartRide(!BikeId);PauseAudio(true);Shop.Select(Shop.Part,BikeId);return true;
+            LookSpec=FFinishSpec{};RestartRide(!BikeId);Audio->PauseAudio(true);Shop.Select(Shop.Part,BikeId);return true;
         }
         if(Edge(EKeys::BackSpace)||(Click&&Hit(28,591,172,40))){
-            LookSpec.Paint[Shop.Part]=FColor(0,0,0,0);Shop.Select(Shop.Part,BikeId);PaintFinish();return true;
+            LookSpec.Paint[Shop.Part]=FColor(0,0,0,0);Shop.Select(Shop.Part,BikeId);Workshop->PaintFinish();return true;
         }
         Shop.Hover=-1;
         for(int I=0;I<32;++I)if(Hit(29+44*(I%8),246+38*(I/8),41,36))Shop.Hover=I;
@@ -448,7 +447,7 @@ bool ARearlinePawn::MenuInput(APlayerController* PC,float Dt){
                 else Shop.Hue=FMath::Clamp((MX-28)/351,0.f,1.f)*359.99f;
                 C=MixPaint(Shop.Hue,Shop.Sat,Shop.Light);Shop.Swatch=-2;
             }
-            PaintFinish();
+            Workshop->PaintFinish();
         }
         return true;
     }
@@ -470,7 +469,7 @@ bool ARearlinePawn::MenuInput(APlayerController* PC,float Dt){
             Row=Hover;
             if(Click){
                 if(Page==Panel::Garage && Row!=Previous)Preview();
-                if(Page!=Panel::Home&&Page!=Panel::Garage&&Page!=Panel::Quit)Adjust(X<429?-1:1);
+                if((Page==Panel::Home&&Row==6)||(Page!=Panel::Home&&Page!=Panel::Garage&&Page!=Panel::Quit))Adjust(X<429?-1:1);
                 else Accept();
                 return true;
             }
@@ -520,7 +519,7 @@ void ARearlineHUD::DrawHUD(){
         Txt(X+35,Y-3,17,TEXT("REARLINE"),Snow,true);
     };
     if(B->Page==P::Paint){
-        const auto& Shop=B->Shop;
+        const auto& Shop=B->Workshop->State();
         const auto& Style=Shop.Current[B->BikeId];
         const auto& Looks=Shop.Names[B->BikeId];
         const FLinearColor PanelInk(.007,.012,.021,.976),Tile(.026,.039,.057),Muted(.40,.51,.63),Blue(.02,.71,.99);
@@ -618,7 +617,12 @@ void ARearlineHUD::DrawHUD(){
                 Line(530,Y+2,521,Y+40,Ink,5);
             }else Box(58,Y+43,456,.75,FLinearColor(1,1,1,.12));
             Txt(72,Y+9,18,Items[I],Active?Ink:Snow,true);
-            if(Options){
+            if(B->Page==P::Home && I==6){
+                const TCHAR* Names[]={TEXT("REARLINE"),TEXT("CJ"),TEXT("Street")};
+                Txt(332,Y+7,21,TEXT("‹"),Active?Ink:Ice,true);
+                Txt(484,Y+10,16,Names[B->RiderChoice],Active?Ink:Ice,true,true);
+                Txt(498,Y+7,21,TEXT("›"),Active?Ink:Ice,true);
+            }else if(Options){
                 Txt(332,Y+7,21,TEXT("‹"),Active?Ink:Mist,true);
                 Txt(484,Y+10,16,B->RowValue(I),Active?Ink:Ice,true,true);
                 Txt(498,Y+7,21,TEXT("›"),Active?Ink:Mist,true);
@@ -654,7 +658,7 @@ void ARearlineHUD::DrawHUD(){
             B->Walker.isCrouched?TEXT("Встать"):TEXT("Прыжок")),Snow,true);
         return;
     }
-    const TCHAR* Poses[]={TEXT("Сидя"),TEXT("На подножках"),TEXT("Стойка на сиденье"),TEXT("На колене"),TEXT("Два колена"),TEXT("На корточках"),TEXT("Перепрыжки"),TEXT("Круг на упоре"),TEXT("Боком"),TEXT("Стопа на бугеле"),TEXT("Сиденье и бугель"),TEXT("Высоко на коленях")};
+    const TCHAR* Poses[]={TEXT("Сидя"),TEXT("На подножках"),TEXT("Стойка на сиденье"),TEXT("На колене"),TEXT("Два колена"),TEXT("На корточках"),TEXT("Перепрыжки"),TEXT("Круг на упоре"),TEXT("Боком"),TEXT("Стопа на бугеле"),TEXT("Сиденье и бугель"),TEXT("Голень поперёк седла")};
     const auto& Run=S.airborneFront?S.run:S.previous;
     FString Speed=FString::Printf(TEXT("%.0f"),B->SpeedKmh);
     Txt(33,H-121,58,Speed,Snow,true);

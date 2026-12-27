@@ -288,12 +288,12 @@ void Scene::pose(const Ride& ride,bool detailed,bool hideRider){
         hip=lerp(hip,crouch,pose.seatStand);
         chest=lerp(chest,crouch+(pose.shoulder-pose.hip)+Vec{0,delta.y*.26,-.041*pull},pose.seatStand);
     }
-    if(pose.highKneel>.001){
-        // Pivot on loaded knees rather than translating knees with the pelvis.
-        auto kneeCentre=(pose.knee[0]+pose.knee[1])*.5;
-        auto high=kneeCentre+(pose.hip-kneeCentre+delta*.22).unit()*.405;
-        hip=lerp(hip,high,pose.highKneel);
-        chest=lerp(chest,high+(pose.shoulder-pose.hip)+delta*.23,pose.highKneel);
+    if(pose.crossKnee>.001){
+        Vec planted=pose.hip+Vec{delta.x*.11,delta.y*.42,-.017*std::abs(delta.x)};
+        const Vec rightLeg=planted+Y*.112-pose.foot[1];
+        if(rightLeg.len()>.809)planted-=rightLeg.unit()*(rightLeg.len()-.809);
+        hip=lerp(hip,planted,pose.crossKnee);
+        chest=lerp(chest,planted+pose.shoulder-pose.hip+delta*.32,pose.crossKnee);
     }
     // Separate mounting the rack from changing sides on it. The signed
     // loading passes through zero in a reversal, the pose weight stays at one.
@@ -315,10 +315,21 @@ void Scene::pose(const Ride& ride,bool detailed,bool hideRider){
     }
     const auto& palm=s.palm;
     const double drag=smooth(palm.reach)*(1-loose);
+    Vec shoulderAxis=Y;
     if(drag>0){
-        Vec dropped=palm.chest-(palm.chest-hip).unit()*.417;
-        hip=lerp(hip,dropped,drag);
-        chest=lerp(chest,palm.chest,drag);
+        // Rotate a rigid shoulder girdle. Keep its axis perpendicular to
+        // the spine even while the rider is halfway off the seat.
+        shoulderAxis=lerp(Y,palm.across,drag).unit();
+        const double backLength=(chest-hip).len();
+        Vec upright=(chest-hip).unit();
+        Vec trunk=lerp(upright,palm.spine,drag);
+        trunk=(trunk-shoulderAxis*dot(trunk,shoulderAxis)).unit();
+        Vec back=trunk*mix(backLength,.417,drag);
+        chest=lerp(hip,palm.chest-palm.spine*.417,drag)+back;
+        Vec anchor=turn*targetGrip(-palm.side)+offset;
+        Vec span=anchor-chest+shoulderAxis*(palm.side*mix(.17,.181,drag));
+        chest+=span.unit()*std::max(0.,span.len()-mix(.63,.67,drag));
+        hip=chest-back;
     }
     hip=lerp(hip,s.rider-Z*.08,loose);
     chest=lerp(chest,s.rider+Z*.333+X*.05,loose);
@@ -357,14 +368,23 @@ void Scene::pose(const Ride& ride,bool detailed,bool hideRider){
     for(double sign:{-1.,1.}){
         Vec y=Y*sign;
         int j=sign>0?1:0;
-        Vec shoulder=chest+lerp(y*.17,palm.across*(sign*.181),drag);
+        Vec shoulder=chest+shoulderAxis*(sign*mix(.17,.181,drag));
         Vec onBar=turn*targetGrip(sign)+offset;
         Vec free=shoulder+y*.559+Vec{-.13,0,-.139};
         const double release=pose.released[j];
         Vec hand=lerp(onBar,free,release)+Z*(.73*release*(1-release));
-        if(sign==palm.side)hand=lerp(hand,palm.glove,drag);
+        if(sign==palm.side && drag>0){
+            // Pass the elbow outside the fairing without the normal arms-out gesture.
+            const double swing=drag;
+            hand=lerp(onBar,palm.glove,swing)+(y*.32+Z*.115-X*.04)*(4*swing*(1-swing));
+            Vec arm=hand-shoulder;
+            double limit=mix(.63,.674,drag);
+            if(arm.len()>limit)hand=shoulder+arm.unit()*limit;
+        }
         hand=lerp(hand,shoulder+Vec{.23,.25*sign,-.41},loose);
-        Vec elbow=joint(shoulder,hand,.323,.31+.042*drag,{-.32,sign*.65,-1});
+        Vec elbowPole={-.32,sign*.65,-1};
+        if(sign==palm.side)elbowPole=lerp(elbowPole,Vec{-.25,sign*.15,-1.},smooth(drag*3));
+        Vec elbow=joint(shoulder,hand,.323,.31+.042*drag,elbowPole);
         bones.shoulder[j]=shoulder;
         bones.elbow[j]=elbow;
         bones.wrist[j]=hand;
@@ -397,6 +417,10 @@ void Scene::pose(const Ride& ride,bool detailed,bool hideRider){
             const double arc=4*pose.rack*(1-pose.rack)*(1-loose);
             ankle+=Vec{0,.241*sign,.235}*arc;
         }
+        if(j==0){
+            double t=pose.crossKnee;
+            ankle+=Vec{-.24,-.31,.45}*(4*t*(1-t)*(1-loose));
+        }
         const double dab=s.detached()?0.:sat(s.dab*sign);
         if(dab>.001){
             const auto v=s.boot-root.p;
@@ -413,7 +437,7 @@ void Scene::pose(const Ride& ride,bool detailed,bool hideRider){
         bones.thigh[j]=thigh;
         bones.knee[j]=knee;
         bones.ankle[j]=ankle;
-        bones.shoe[j]=Rot::axis(Z,sign*.074)*Rot::axis(Y,hanging*.63+pose.fixedKnee[j]*.32+1.52*pose.highKneel);
+        bones.shoe[j]=Rot::axis(Z,sign*.074-(j?0.:.84*pose.crossKnee))*Rot::axis(Y,hanging*.63+pose.fixedKnee[j]*.32+(j?0.:1.26*pose.crossKnee));
         if(dab>.001){
             auto level=(s.rotation.inverse()*Rot::axis(Z,s.heading)).unit();
             if(level.w<0)level={-level.w,-level.v};
@@ -460,7 +484,7 @@ Camera View::update(const Ride& ride,const Scene& scene,double dt) {
     double dist=(mode==2?2.36:(mode==3?6.6:3.85))*distance/3;
     Vec arm=-forward*dist+Z*(height*(mode==2?.79:1.27));
     if(mode==0){
-        const auto swing=1.02*smooth((std::abs(s.pitch)-.11)/.66);
+        const auto swing=.16*smooth((std::abs(s.pitch)-.11)/.66)*(1.-s.weaveBlend);
         arm=Rot::axis(Z,-swing)*arm;
     }
     if(mode==5) arm=right*3.36+forward*.42+Z*.32;

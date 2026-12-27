@@ -47,8 +47,9 @@ struct Walk {
     }
     static bool garage(Vec p){return p.x>startX-13.4 && p.x<startX+5.4 && p.y> -7.55 && p.y< -5.3;}
     void enter(State next){if(state!=next){timer=0;state=next;}}
+    bool canDismount(const Ride& r)const{return !active()&&!r.s.crashed&&std::abs(r.s.speed)<.35&&r.s.input.stance==Stance::Seat;}
     void toggle(const Ride& r){
-        if(!active()&&!r.s.crashed&&std::abs(r.s.speed)<.35&&r.s.input.stance==Stance::Seat){
+        if(canDismount(r)){
             auto walls=sweep;auto probe=ground;auto world=context;
             *this=Walk{};sweep=walls;ground=probe;context=world;
             yaw=facingYaw=camYaw=r.s.heading;

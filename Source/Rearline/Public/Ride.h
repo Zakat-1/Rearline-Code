@@ -5,10 +5,10 @@
 
 namespace rl {
 enum class Assist { Training, Sport, Simulation };
-enum class Stance : unsigned { Seat, Pegs, SeatStand, Knee, BothKnees, Squat, Hop, Outrigger, Side, SplitRack, SeatRack, HighKneel, Count };
+enum class Stance : unsigned { Seat, Pegs, SeatStand, Knee, BothKnees, Squat, Hop, Outrigger, Side, SplitRack, SeatRack, CrossKnee, Count };
 struct Posture {
     Vec hip,shoulder,foot[2],knee[2],massShift;
-    double fixedKnee[2]{},released[2]{},rack=0,seatStand=0,circlePose=0,highKneel=0;
+    double fixedKnee[2]{},released[2]{},rack=0,seatStand=0,circlePose=0,crossKnee=0;
 };
 struct Spec {
     const char* name;
@@ -70,8 +70,8 @@ struct State {
     Vec boot;
     bool crashed=false, outside=false, airborneFront=false;
     struct Palm {
-        Vec chest,across,glove,patch;
-        double reach=0,side=0,load=0,seconds=0,distance=0,last=-1,slip=0;
+        Vec chest,across,glove,patch,spine;
+        double ready=0,reach=0,side=0,load=0,seconds=0,distance=0,last=-1,slip=0;
     } palm;
     BarContact bar;
     RiderFall fall;

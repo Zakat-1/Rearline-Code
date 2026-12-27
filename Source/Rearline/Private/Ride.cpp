@@ -181,9 +181,32 @@ void Ride::step(const Input& target) {
         poseRate=std::min(poseRate,2.45/std::max(.01,std::abs(loaded-s.hang)));
     s.hang=chase(s.hang,loaded,poseRate,dt);
     in.stance=u.stance;
+    auto& palm=s.palm;
+    const bool single=u.releaseLeft!=u.releaseRight;
+    const double hand=u.releaseLeft?-1.:1.;
+    const bool safe=u.reach && single && u.stance==Stance::Seat && s.airborneFront &&
+        s.wheel[0].contact() && !s.crashed && !s.burnout && !s.bar.touching &&
+        s.speed>1.8 && std::abs(s.circle)<.25 && std::abs(s.lean)<.40 &&
+        s.pitch>(palm.reach>0?.58:.735) && s.pitch<1.32 &&
+        (palm.reach>0 || std::abs(dot(s.omega,s.frame().y))<1.35);
+    if(palm.reach==0 && palm.side!=hand){palm.side=hand;palm.ready=0;}
+    const bool returning=palm.reach>0 && palm.ready==0;
+    palm.ready=safe && !returning && palm.side==hand?std::min(.09,palm.ready+dt):0.;
+    const bool reach=palm.ready>=.085;
+    palm.reach=approach(palm.reach,reach?1.:0.,dt*(reach?2.25:2.4));
+    const double stretch=smooth(palm.reach);
+    const double release=vehicle==1?smooth((palm.reach-.415)/.585):stretch;
+    if(u.reach || palm.reach>0){
+        u.releaseLeft=reach && palm.side<0;
+        u.releaseRight=reach && palm.side>0;
+    }
     in.releaseLeft=u.releaseLeft;
     in.releaseRight=u.releaseRight;
     blendPosture(s.posture,postureFor(b,u,s.phase,s.support,s.lean),1-std::exp(-poseRate*dt));
+    if(palm.reach>0 || u.reach){
+        s.posture.released[0]=palm.side<0?release:0.;
+        s.posture.released[1]=palm.side>0?release:0.;
+    }
     u.throttle*=1-s.posture.released[1];
     u.front*=1-s.posture.released[1];
     u.steer*=1-.5*(s.posture.released[0]+s.posture.released[1]);
@@ -205,25 +228,18 @@ void Ride::step(const Input& target) {
         !s.burnout && u.steer*u.side<=0 && std::abs(u.steer+u.side)>.015;
     const bool settling=s.airborneFront && s.weaveBlend>.01 && std::abs(s.circle)<.04 &&
         (std::abs(s.lean)>.012 || std::abs(s.weave)>.02 || std::abs(s.omega.z)>.035);
-    s.weaveBlend=chase(s.weaveBlend,weaving||settling?1.:0.,10.,dt);
+    s.weaveBlend=chase(s.weaveBlend,weaving||settling?1.:0.,weaving?26.:15.,dt);
     const double weave=s.weaveBlend*smooth((s.wheel[1].gap-.015)/.24)*(1.-smooth(std::abs(s.circle)*3.));
-    s.weave=chase(s.weave,weaving?clamp(in.side+in.steer,-1.,1.):0.,10.,dt);
-    const double bodySide=mix(in.side,.76*s.weave,weave);
+    s.weave=chase(s.weave,weaving?clamp(in.side+in.steer,-1.,1.):0.,14.,dt);
+    const double bodySide=mix(in.side,1.03*s.weave,weave);
     // At a standstill the outside foot is loaded while the rider selects a side.
     const double balanceSide=in.stance==Stance::Outrigger?bodySide*mix(.18,1.,std::max(smooth(s.speed/2.5),smooth(std::abs(in.steer)*4.))):bodySide;
-    auto& palm=s.palm;
-    const bool single=u.releaseLeft!=u.releaseRight;
-    const double hand=u.releaseLeft?-1.:1.;
-    const bool reach=u.reach && single && u.stance==Stance::Seat && s.airborneFront &&
-        !s.crashed && s.speed>1.2 && s.pitch>.44 && std::abs(s.circle)<.35;
-    if(palm.reach==0)palm.side=hand;
-    palm.reach=approach(palm.reach,reach&&palm.side==hand?1.:0.,dt*(reach?2.45:3.85));
-    const double stretch=smooth(palm.reach);
+
     Vec lastCG=s.cg;
     const double dive=smooth((in.front-.42)/.55)*sat(-s.accel/10);
     const double burnLean=(s.speed<2. && in.throttle>.05)?smooth(in.front)*smooth(in.forward):0.;
     Vec rider=seated(b)+s.posture.massShift+Vec{in.forward*(vehicle==2 && in.forward<0?.34:tune::bodyTravel)-(b.cvt?0.:.115)*std::abs(s.circle)*sat(-in.forward)+(b.cvt?.32:.19)*burnLean-clamp(s.accel*.003,-.04,.04)+tune::brakeShift*dive,balanceSide*(.185-.13*std::abs(s.circle)),-.045*std::abs(in.forward)+.015*dive};
-    rider+=Vec{-.104,.108*palm.side,-.059}*stretch;
+    rider+=Vec{b.cvt?-.104:-.246,.062*palm.side,b.cvt?-.035:.135}*stretch;
     if(!s.detached()){
         s.rider=lerp(s.rider,rider,1-std::exp(-(12.-7.*std::abs(s.circle))*dt));
         s.cg=center(b,s.rider);
@@ -233,7 +249,7 @@ void Ride::step(const Input& target) {
     const bool rearTip=(((s.bar.touches||!rail) && f.x.z>.55) || (s.noseTime && f.x.z<-.55)) && std::abs(f.y.z)<.65;
     // Pair steering with weight on the same side. Retain the turn through
     // short pitch corrections, release by centring either lateral input.
-    const double paired=in.steer*in.side>0?std::copysign(std::min(std::abs(in.steer),std::abs(in.side)),in.side):0.;
+    const double paired=(u.steer*u.side>0 && in.steer*in.side>0 && palm.reach==0)?std::copysign(std::min(std::abs(in.steer),std::abs(in.side)),in.side):0.;
     const bool entry=in.forward<-.18 || s.airborneFront;
     const double intent=entry && !s.crashed && !s.burnout && in.front<.2?paired:0.;
     s.circle=chase(s.circle,intent,6.,dt);
@@ -254,10 +270,10 @@ void Ride::step(const Input& target) {
     if(assist!=Assist::Simulation)
         steerMax*=1.-.45*smooth(in.front+in.rear)*smooth(speed/5.);
     const double roadSteer=in.steer*steerMax*(1.-.98*smooth(std::abs(s.circle)*2.)*(1.-circle));
-    const double freeSteer=clamp(.36*in.steer+.30*in.side,-.39,.39);
-    const double handSteer=-palm.side*(vehicle==1?.81:.725);
+    const double freeSteer=clamp(.54*in.steer+.48*in.side,-.56,.56);
+    const double handSteer=-palm.side*(vehicle==1?1.19:b.cvt?.725:.98);
     const double unload=s.airborneFront?smooth((s.wheel[1].gap-.23)/.33)*stretch:0.;
-    s.steer=chase(s.steer,mix(mix(roadSteer,freeSteer,weave),handSteer,unload),17,dt);
+    s.steer=chase(s.steer,mix(mix(roadSteer,freeSteer,weave),handSteer,unload),17+unload*16,dt);
     // Require a loaded front brake and a forward rider at walking speed.
     // The throttle and clutch still have to overcome the rear tyre's traction.
     s.burnout=!s.crashed && s.gear==1 && (b.cvt || !in.clutch) && in.rear<.1 &&
@@ -273,24 +289,35 @@ void Ride::step(const Input& target) {
     // The upper hand is anchored to the rotating bar. The lower palm can
     // slide, but neither an input nor the pose itself guarantees a contact.
     palm.load=palm.slip=0;
-    if(palm.reach>0&&!s.detached()){
+    // Regrip from the last reachable body-space pose even if the fork drops quickly.
+    if(reach && palm.reach>0&&!s.detached()){
         const double sign=palm.side;
         const Vec gripLocal=pivot(b)+handleRot(b,s)*(handleGrip(b,-sign)-pivot(b));
         const Vec up=s.rotation.inverse()*Z;
         const Vec across=s.rotation.inverse()*cross(Z,cross(f.y,Z).unit());
-        const Vec ahead=s.rotation.inverse()*flat;
-        const Vec low=(across*((vehicle==1?.32:.59)*sign)-up*.85-ahead*.08).unit();
+        const Vec ahead=s.rotation.inverse()*cross(f.y,Z).unit();
+        // Recline along the road, not across the saddle. The lower
+        // shoulder trails the grip, leaving room beside the rear tyre.
+        const Vec low=(-up*.96+ahead*(b.cvt?-.16:.07)+across*((b.cvt?.46:.215)*sign)).unit();
         palm.across=low*sign;
-        const Vec upper=gripLocal+(across*(sign*.58)-up*.79-ahead*.33).unit()*.669;
+        const Vec tilt=-ahead+across*(.225*sign);
+        palm.spine=(tilt-low*dot(tilt,low)).unit();
+        Vec pad=seatHip(s,b);
+        pad.x=b.cvt?.105:vehicle==1?.31:.33;
+        pad.y=sign*.085;
+        if(!b.cvt)pad.z-=vehicle==1?.085:.032;
+        const Vec desired=pad+palm.spine*.417-low*.181;
+        Vec span=desired-gripLocal;
+        const Vec upper=gripLocal+span.unit()*std::min(.669,span.len());
         palm.chest=upper+low*.181;
         const Vec shoulder=palm.chest+low*.181;
-        Vec glove=shoulder+(across*(.23*sign)-up*.97-ahead*.03).unit()*.664;
+        Vec glove=shoulder+(across*(.005*sign)-up*.99-ahead*(b.cvt?.115:.055)).unit()*(b.cvt?.664:.673);
         Vec patch=f.at(glove)-Z*.079;
         const double depth=road(patch.x,patch.y)-patch.z;
         if(depth>0){
             patch.z+=depth;
             glove+=up*depth;
-            if(reach && palm.reach>.956 && s.wheel[0].contact()){
+            if(palm.reach>.956 && s.wheel[0].contact()){
                 const Vec v=velocity(patch);
                 const Vec tangent=Vec{v.x,v.y,0};
                 palm.slip=tangent.len();
@@ -555,14 +582,17 @@ void Ride::step(const Input& target) {
         // Leave pitch acceleration to the solver, including gravity and brake torque.
         const double bank=std::asin(clamp(-f.y.z,-1,1));
         const double v=std::max(0.,dot(s.velocity,ahead));
-        const double weaveBank=(b.cvt?.32:b.gears==6?.28:.30)*s.weave*weave;
-        const double targetBank=(.58*s.circle*circle+weaveBank)*smooth(v/3.);
+        const double weaveBank=(b.cvt?.426:b.gears==6?.415:.445)*s.weave*weave;
+        // Preserve roll authority for corrections during fast reversals.
+        const double reserve=1.-.10*smooth((v-12.)/12.);
+        const double targetBank=(.58*s.circle*circle+weaveBank*reserve)*smooth(v/3.);
         const double turn=gravity*std::tan(clamp(bank,-.8,.8))*v/(v*v+3.);
         const double bankRate=-dot(s.omega,ahead);
         const double rise=-dot(s.omega,side)/std::max(.5,std::cos(bank));
         const double yawRate=s.omega.z-rise*std::sin(bank);
-        const double yawAcc=clamp(10.*(turn-yawRate),-5.,5.);
-        const double rollAcc=clamp(65.*(targetBank-bank)-14.*bankRate-s.dab*s.footLoad*.012,-14.,14.);
+        const double slip=std::atan2(dot(s.velocity,side),std::max(3.,v));
+        const double yawAcc=clamp(10.*(turn-yawRate)+weave*clamp(7.*slip,-1.2,1.2),-5.,5.);
+        const double rollAcc=clamp((65.+42.*weave)*(targetBank-bank)-(14.+5.*weave)*bankRate-s.dab*s.footLoad*.012,-14.-6.*weave,14.+6.*weave);
         const double liftAcc=-dot(alpha,f.y)-yawAcc*std::sin(bank)-bankRate*yawRate*std::cos(bank);
         Vec command=Z*yawAcc-ahead*rollAcc-f.y*liftAcc-side*(bankRate*yawRate)
              +(ahead*(yawRate*std::cos(bank))+side*(bankRate*std::sin(bank))+Z*(bankRate*std::cos(bank)))*rise;
