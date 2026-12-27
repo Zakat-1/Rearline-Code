@@ -18,10 +18,10 @@ static const TArray<FRideKey>& RideKeys(){
     static const TArray<FRideKey> List={
         {EKeys::W,TEXT("Газ")},
         {EKeys::S,TEXT("Задний тормоз")},
-        {EKeys::SpaceBar,TEXT("Передний тормоз")},
+        {EKeys::SpaceBar,TEXT("Передний тормоз / прыжок")},
         {EKeys::A,TEXT("Руль влево")},
         {EKeys::D,TEXT("Руль вправо")},
-        {EKeys::LeftShift,TEXT("Сцепление")},
+        {EKeys::LeftShift,TEXT("Сцепление / спринт")},
         {EKeys::Q,TEXT("Передача ниже")},
         {EKeys::E,TEXT("Передача выше")},
         {EKeys::Up,TEXT("Вес вперёд")},
@@ -43,8 +43,8 @@ static const TArray<FRideKey>& RideKeys(){
         {EKeys::P,TEXT("Круг на упоре")},
         {EKeys::Seven,TEXT("Боком")},
         {EKeys::Eight,TEXT("Высоко на коленях")},
-        {EKeys::LeftControl,TEXT("Спринт / касание рукой")},
-        {EKeys::C,TEXT("Сменить камеру")},
+        {EKeys::LeftControl,TEXT("Присед / касание рукой")},
+        {EKeys::C,TEXT("Камера / присед")},
         {EKeys::B,TEXT("Вид сбоку")},
         {EKeys::V,TEXT("Свободный обзор")},
         {EKeys::F2,TEXT("Осмотр")},
@@ -56,7 +56,8 @@ static const TArray<FRideKey>& RideKeys(){
         {EKeys::F5,TEXT("Низкое качество")},
         {EKeys::F6,TEXT("Среднее качество")},
         {EKeys::F7,TEXT("Высокое качество")},
-        {EKeys::F8,TEXT("Ультра")}
+        {EKeys::F8,TEXT("Ультра")},
+        {EKeys::LeftAlt,TEXT("Медленный шаг")}
     };
     return List;
 }
@@ -641,10 +642,17 @@ void ARearlineHUD::DrawHUD(){
     Txt(178,27,17,B->Label(),Snow,true);
     Txt(W-36,28,16,FString::Printf(TEXT("%s     /     ESC   Меню"),Assists[int(R.assist)]),Snow,true,true);
     if(B->Tips && !B->Walker.active() && !B->View.inspect && S.speed<.35)
-        Txt(36,H-182,15,FString::Printf(TEXT("L   Слезть сидя    /    %s   Перепрыжки    /    %s   Круг на упоре"),*B->BindingLabel(EKeys::K),*B->BindingLabel(EKeys::P)),Mist);
+        Txt(36,H-182,15,FString::Printf(TEXT("%s   Слезть сидя    /    %s   Перепрыжки    /    %s   Круг на упоре"),*B->BindingLabel(EKeys::L),*B->BindingLabel(EKeys::K),*B->BindingLabel(EKeys::P)),Mist);
     if(B->View.inspect){Txt(36,H-53,17,TEXT("Мышь   Обзор     Колесо   Масштаб     F2   К заезду"),Snow,true);return;}
     if(B->Walker.active()){
-        Txt(36,H-53,17,B->Walker.near(R)?TEXT("L   Сесть     WASD   Шаг     Shift   Бег     Ctrl   Спринт     Пробел   Прыжок"):TEXT("Подойди к технике     Shift   Бег     Ctrl   Спринт     Пробел   Прыжок"),Snow,true);return;
+        const FString MountHint=B->Walker.near(R)?B->BindingLabel(EKeys::L)+TEXT("  Сесть"):TEXT("Подойди к технике");
+        Txt(36,H-82,16,FString::Printf(TEXT("%s    /    %s %s %s %s  Бег    /    %s  Шаг    /    %s  Спринт"),
+            *MountHint,*B->BindingLabel(EKeys::W),*B->BindingLabel(EKeys::A),*B->BindingLabel(EKeys::S),
+            *B->BindingLabel(EKeys::D),*B->BindingLabel(EKeys::LeftAlt),*B->BindingLabel(EKeys::LeftShift)),Snow,true);
+        Txt(36,H-53,16,FString::Printf(TEXT("%s или %s  Присед    /    %s  %s"),
+            *B->BindingLabel(EKeys::C),*B->BindingLabel(EKeys::LeftControl),*B->BindingLabel(EKeys::SpaceBar),
+            B->Walker.isCrouched?TEXT("Встать"):TEXT("Прыжок")),Snow,true);
+        return;
     }
     const TCHAR* Poses[]={TEXT("Сидя"),TEXT("На подножках"),TEXT("Стойка на сиденье"),TEXT("На колене"),TEXT("Два колена"),TEXT("На корточках"),TEXT("Перепрыжки"),TEXT("Круг на упоре"),TEXT("Боком"),TEXT("Стопа на бугеле"),TEXT("Сиденье и бугель"),TEXT("Высоко на коленях")};
     const auto& Run=S.airborneFront?S.run:S.previous;

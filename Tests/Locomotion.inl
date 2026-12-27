@@ -11,8 +11,8 @@ void testLocomotion(int id){
     for(int fps:{30,60,144}){
         const double dt=1./fps;
         Walk w;
-        auto frame=[&](double forward=0.,int gait=0,bool jump=false){
-            w.step(r,dt,forward,0,0,gait>=2,jump,gait==3);
+        auto frame=[&](double forward=0.,int gait=0,bool jump=false,bool crouch=false){
+            w.step(r,dt,forward,0,0,gait>=2,jump,gait==3,crouch);
             if(!w.active())return;
             seen[int(w.state)]=true;
             g.pose(r,true); cam=Camera{}; w.pose(r,g,cam);
@@ -62,7 +62,7 @@ void testLocomotion(int id){
                 if(w.events&8){assert(land<0 && takeoff>=0); land=i;}
                 peak=std::max(peak,w.height);
             }
-            assert(takeoff>0 && takeoff*dt<.25 && land*dt<1.2 && (land-takeoff)*dt>.46);
+            assert(takeoff==0 && land*dt<1.2 && (land-takeoff)*dt>.46);
             assert(peak>.33 && peak<.62 && w.height==0 && w.state==gaits[gait]);
             if(fps==30)reference[gait]=w.pos.x;
             else assert(std::abs(w.pos.x-reference[gait])<.08);
@@ -78,6 +78,77 @@ void testLocomotion(int id){
         assert(w.vel.x< -3 && std::cos(w.facingYaw)<-.95);
         for(int i=0;i<fps;++i)frame();
         assert(w.vel.len()<.001 && w.state==Mode::Idle);
+
+        for(const auto& f:w.foot)assert(f.planted && Walk::flat(f.point-w.pos).len()<.16);
+
+        dismount();
+        const double standing=g.bones.hip.z,aim=cam.target.z;
+        frame(0,0,false,true);
+        for(int i=0;i<fps;++i)frame();
+        assert(w.isCrouched && w.crouchBlend>.99);
+        assert(std::abs(standing-g.bones.hip.z-.315)<.01 && aim-cam.target.z>.26);
+        for(int j:{0,1}){
+            const auto& b=g.bones;
+            assert(b.knee[j].x>b.thigh[j].x+.2);
+            assert(w.foot[j].point.z>=w.floorAt(w.foot[j].point)+Walk::sole-.001);
+        }
+        for(int i=0;i<fps;++i)frame(1,2);
+        assert(std::abs(w.vel.len()-1.35)<.01);
+        frame(0,0,true);
+        assert(!w.isCrouched && !w.airborne() && !(w.events&4) && !w.jumpBuffer);
+        frame(0,0,false,true);
+        assert(w.isCrouched);
+        frame(1,3);
+        assert(!w.isCrouched && !w.airborne());
+        for(int i=0;i<fps;++i)frame(1,3);
+        assert(std::abs(w.vel.len()-5.85)<.01);
+
+        // A press just before touchdown launches on the next grounded tick.
+        dismount();
+        frame(0,0,true);
+        assert(w.height>0 && w.vertical>0 && (w.events&4));
+        for(int i=0;i<fps && (w.vertical>0 || w.height>.18);++i)frame();
+        frame(0,0,true);
+        for(int i=0;i<fps/5 && !(w.events&4);++i)frame();
+        assert((w.events&4) && w.vertical>0);
+
+        for(bool early:{true,false}){
+            dismount();
+            double edge=w.pos.x+.6;
+            w.context=&edge;
+            w.ground=[](void* ctx,double x,double,double){return x<*static_cast<double*>(ctx)?0.:-1.;};
+            for(int i=0;i<fps && !w.airborne();++i)frame(1,2);
+            assert(w.airborne() && w.coyoteTime>0);
+            if(!early)for(int i=0;i<fps/7;++i)frame(1,2);
+            frame(1,2,true);
+            assert(bool(w.events&4)==early && (w.vertical>0)==early);
+        }
+
+        // A wall that the height field cannot see. Preserve the hook across toggle().
+        w=Walk{};
+        double wall=startX+2.;
+        w.context=&wall;
+        w.sweep=[](void* ctx,Vec,Vec to,Vec& corrected){
+            const double x=*static_cast<double*>(ctx);
+            corrected=to;corrected.x=x;
+            return to.x>x;
+        };
+        w.toggle(r);
+        for(int i=0;i<3*fps;++i)frame(1,3);
+        assert(std::abs(w.pos.x-wall)<.001 && w.vel.len()<.001);
+
+        dismount();
+        // Change cadence mid-step and stop abruptly. Both soles must settle.
+        for(int i=0;i<3*fps;++i){
+            const auto left=w.foot[0],right=w.foot[1];
+            frame(i<2*fps?1.:0.,i<fps/2?3:i<fps?1:3);
+            for(int j:{0,1}){
+                const auto& prev=j?right:left;
+                assert(Walk::flat(w.foot[j].point-prev.point).len()<18*dt);
+                assert(w.foot[j].point.z>=w.floorAt(w.foot[j].point)+Walk::sole-.001);
+            }
+        }
+        for(const auto& f:w.foot)assert(f.planted && Walk::flat(f.point-w.pos).len()<.16);
 
         dismount();
         // A 20% ramp, a 23 cm step, then an impassable ledge.
@@ -103,7 +174,10 @@ void testLocomotion(int id){
             for(int i=0;i<fps/3;++i)frame(1,1);
             for(int i=0;i<fps/2;++i)frame();
             assert(w.near(r));
+            frame(0,0,false,true);
+            assert(w.isCrouched);
             w.toggle(r);
+            assert(!w.isCrouched);
             for(int i=0;i<4*fps && w.active();++i)frame();
             assert(!w.active() && w.blend==0 && !r.s.crashed);
         }

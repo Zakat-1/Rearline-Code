@@ -4,21 +4,23 @@
 namespace rl {
 // Positions in metres, world axes. Only pose() converts to the parked bike's frame.
 struct Walk {
-    enum class State { Dismount,Idle,Start,Walk,Run,Sprint,Brake,Turn,Compress,Push,Rise,Fall,Reach,Land,Approach,Mount };
+    enum class State { Dismount,Idle,Start,Walk,Run,Sprint,Brake,Turn,Rise,Fall,Reach,Land,Approach,Mount };
     State state=State::Idle;
     struct Foot {
         Vec point,origin;
         double heading=0,fromHeading=0,tilt=0,roll=0,progress=0;
         bool planted=true;
-        double contactTime=-1;
+        double contactTime=-1,swingHeight=0;
     } foot[2];
     Vec pos,vel,accel,smoothed;
     double yaw=0,facingYaw=0,pitch=.18,blend=0,side=-1;
     double vertical=0,height=0,camHeight=0,clock=0,phase=0,move=0,running=0;
-    double timer=0,buffer=0,launch=0,crouch=0,tuck=0,impact=0,flightRun=0;
+    double timer=0,jumpBuffer=0,coyoteTime=0,crouchBlend=0,landingDip=0,tuck=0,impact=0,flightRun=0;
     double pivot=0,groundZ=0,camYaw=0,camPitch=.18,carry=0;
     int events=0,lead=0;
-    bool out=false;
+    bool out=false,isCrouched=false;
+    // World metres at the feet. A hit returns the corrected horizontal position.
+    bool (*sweep)(void*,Vec from,Vec to,Vec& outPos)=nullptr;
     double (*ground)(void*,double,double,double)=nullptr;
     void* context=nullptr;
     static constexpr double sole=.091;
@@ -41,14 +43,14 @@ struct Walk {
         return p;
     }
     bool near(const Ride& r)const{
-        return out&&blend==1&&flat(pos-anchor(r)).len()<1.45&&!airborne()&&state!=State::Compress&&state!=State::Push;
+        return out&&blend==1&&flat(pos-anchor(r)).len()<1.45&&!airborne();
     }
     static bool garage(Vec p){return p.x>startX-13.4 && p.x<startX+5.4 && p.y> -7.55 && p.y< -5.3;}
     void enter(State next){if(state!=next){timer=0;state=next;}}
     void toggle(const Ride& r){
         if(!active()&&!r.s.crashed&&std::abs(r.s.speed)<.35&&r.s.input.stance==Stance::Seat){
-            auto probe=ground;auto world=context;
-            *this=Walk{};ground=probe;context=world;
+            auto walls=sweep;auto probe=ground;auto world=context;
+            *this=Walk{};sweep=walls;ground=probe;context=world;
             yaw=facingYaw=camYaw=r.s.heading;
             Vec p=stand(r);
             if(garage(p)||std::abs(p.y)>halfWidth-1||std::abs(p.x)>endX-1)side=1;
@@ -58,7 +60,7 @@ struct Walk {
         }else if(near(r)){
             side=dot(pos-anchor(r),r.s.frame().y)>0?1:-1;
             if(garage(stand(r)))return;
-            out=false;buffer=0;enter(State::Approach);
+            out=false;isCrouched=false;jumpBuffer=coyoteTime=0;enter(State::Approach);
         }
     }
     // Sample the length and width of the sole, then keep the entire support
@@ -89,26 +91,29 @@ struct Walk {
             double t=std::fmod(phase+.5*j,1.);
             double error=flat(home-f.point).len();
             if(f.planted){
-                if(clock-f.contactTime<.068)continue;
-                bool adjust=error>.085||std::abs(angle(facingYaw-f.heading))>.25;
+                if(clock-f.contactTime<.068 && error<.40)continue;
+                bool adjust=error>.038||std::abs(angle(facingYaw-f.heading))>.25;
                 if(travel ? (t<duty && error<.435) : (!adjust||!foot[1-j].planted))continue;
                 f.origin=f.point;f.fromHeading=f.heading;f.planted=false;
                 f.progress=0;
+                f.swingHeight=travel?.078+.195*running:.04;
             }
-            double duration=travel?(1.-duty)/rate:.19;
+            // Finish a swing monotonically even when the gait changes or stops.
+            double duration=travel?(1.-duty)/rate:.16;
             if(travel&&t>=duty){
                 const double remaining=std::max(h,(1.-t)/rate);
                 f.progress=sat(f.progress+h*std::min((1.-f.progress)/remaining,1.15/duration));
             }else f.progress=sat(f.progress+h/duration);
             double u=f.progress;
-            Vec target=home+vel*((1-u)*duration+.5*duty/rate);
+            Vec prediction=vel*((1-u)*duration+.5*duty/rate);
+            Vec target=home+prediction.unit()*std::min(prediction.len(),.34+.48*(1-u));
             target.z=floorAt(target)+sole;
             if(target.z>pos.z+sole+.245||floorAt(target+rot*X*.18)>pos.z+.245)target=home+Z*sole;
             Vec path=lerp(f.origin,target,smooth(u));
             const Vec travelDelta=flat(path-f.point);
-            const double maxTravel=h*(3.+1.7*speed);
+            const double maxTravel=h*(3.6+1.9*speed);
             if(travelDelta.len()>maxTravel)path+=travelDelta.unit()*(maxTravel-travelDelta.len());
-            if(u>=1){
+            if(u>=1 && travelDelta.len()<=maxTravel){
                 plant(j,path,flat(path-f.origin).len()>.067);
                 continue;
             }
@@ -117,7 +122,9 @@ struct Walk {
             f.heading=f.fromHeading+angle(facingYaw-f.fromHeading)*smooth(u);
             f.tilt=arc*((.54+.81*running)*(1.-u)-.31*u);
             f.roll=chase(f.roll,0,22,h);
-            double raise=arc*(.078+.195*running+.52*std::abs(target.z-f.origin.z));
+            // Ease down an unfinished running step instead of snapping it to idle.
+            f.swingHeight=chase(f.swingHeight,travel?.078+.195*running:.04,10,h);
+            double raise=arc*(f.swingHeight+.52*std::abs(target.z-f.origin.z));
             f.point.z=std::max(f.point.z+raise,floorAt(f.point)+sole+std::max(0.,.177*std::sin(f.tilt)));
         }
     }
@@ -142,12 +149,19 @@ struct Walk {
         double limit=pos.z+height+(airborne()?.045:.245);
         if(p.x!=pos.x && floorAt({p.x+std::copysign(.32,p.x-pos.x),pos.y,pos.z})>limit)p.x=pos.x;
         if(p.y!=pos.y && floorAt({p.x,p.y+std::copysign(.32,p.y-pos.y),pos.z})>limit)p.y=pos.y;
+        if(sweep && flat(p-pos).norm2()>1e-14){
+            Vec corrected;
+            if(sweep(context,pos+Z*height,p+Z*height,corrected)){
+                p.x=corrected.x;p.y=corrected.y;
+            }
+        }
         p.z=floorAt(p);
         return p;
     }
 
     void advance(const Ride& r,double h,Vec input,bool fast,bool sprint){
         clock+=h;timer+=h;
+        crouchBlend=chase(crouchBlend,isCrouched?1.:0.,15,h);
         if(state==State::Dismount||state==State::Mount){
             const double before=blend;
             blend=approach(blend,out?1.:0.,h/(r.vehicle==0?.97:1.05));
@@ -155,58 +169,58 @@ struct Walk {
             if(blend==1||blend==0)enter(State::Idle);
             return;
         }
-        bool boarding=state==State::Approach;
+        bool boarding=!out;
         Vec dock=stand(r);
         Vec intent=boarding?flat(dock-pos):Rot::axis(Z,yaw)*input;
         double strength=boarding?sat(intent.len()*6.):sat(intent.len());
         double speed=vel.len();
-        if(boarding&&intent.len()<.03&&speed<.1&&std::abs(angle(facingYaw-r.s.heading))<.055){
+        // A wall between the rider and the saddle must not lock manual input.
+        if(state==State::Approach && timer>2.5){
+            out=true;enter(State::Idle);return;
+        }
+        if(state==State::Approach&&intent.len()<.03&&speed<.1&&std::abs(angle(facingYaw-r.s.heading))<.055){
             vel={};enter(State::Mount);return;
         }
         double desiredYaw=boarding&&intent.len()<.15?r.s.heading:
             strength>.03?std::atan2(intent.y,intent.x):facingYaw;
         double delta=angle(desiredYaw-facingYaw);
         bool turning=std::abs(delta)>1.12;
-        double spin=airborne()?2.25:mix(9.,3.7,sat(speed/5.85));
-        double rotation=clamp(delta*(1.-std::exp(-15*h)),-spin*h,spin*h);
+        double spin=airborne()?6.:13.;
+        double rotation=clamp(delta*(1.-std::exp(-21*h)),-spin*h,spin*h);
         facingYaw+=rotation;
         pivot=chase(pivot,rotation/h,12,h);
         if(boarding)yaw+=angle(r.s.heading-yaw)*(1-std::exp(-5*h));
-        bool canJump=out&&!airborne()&&state!=State::Land&&state!=State::Compress&&state!=State::Push;
-        if(canJump&&buffer>0){
-            buffer=0;enter(State::Compress);
+        if(out && jumpBuffer>0 && (!airborne() || coyoteTime>0)){
+            jumpBuffer=coyoteTime=0;
+            enter(State::Rise);
             flightRun=sat(speed/4.15);
-            launch=std::sqrt(19.62*(.40+.13*flightRun));
+            vertical=std::sqrt(19.62*(.40+.13*flightRun));
+            events|=4;
+            lead=dot(foot[1].point-foot[0].point,Rot::axis(Z,facingYaw)*X)>0?1:0;
+            airStart=clock;
+            for(auto& f:foot){f.planted=false;f.origin=f.point-pos-Z*height;}
         }
-        buffer=std::max(0.,buffer-h);
-        if(state==State::Compress){
-            double t=timer/mix(.134,.072,flightRun);
-            crouch=.141*smooth(t);
-            if(t>=1)enter(State::Push);
-        }else if(state==State::Push){
-            double t=timer/mix(.081,.059,flightRun);
-            crouch=.141*(1-smooth(t));
-            if(t>=1){
-                enter(State::Rise);vertical=launch;events|=4;
-                lead=dot(foot[1].point-foot[0].point,Rot::axis(Z,facingYaw)*X)>0?1:0;
-                for(auto& f:foot){f.planted=false;f.origin=f.point-pos;}
-            }
-        }else if(state==State::Land){
-            double u=timer/.245;
-            crouch=.137*impact*std::sin(pi*sat(u))*(1.32-.63*u);
-            if(u>=1){enter(State::Idle);crouch=0;}
-        }else if(canJump){
+        jumpBuffer=std::max(0.,jumpBuffer-h);
+        coyoteTime=std::max(0.,coyoteTime-h);
+        landingDip=0;
+        if(state==State::Land){
+            double u=sat(timer/.16);
+            landingDip=.088*impact*std::sin(pi*u);
+            if(u>=1)enter(State::Idle);
+        }else if(out&&!airborne()){
             if(turning)enter(State::Turn);
             else if(strength<.03)enter(speed>.04?State::Brake:State::Idle);
             else if(speed<.7)enter(State::Start);
-            else enter(sprint?State::Sprint:fast?State::Run:State::Walk);
+            else enter(sprint?State::Sprint:fast&&!isCrouched?State::Run:State::Walk);
         }
 
-        double pace=boarding?1.26:sprint?5.85:fast?3.65:1.65;
-        Vec goal=intent.unit()*(pace*strength*(boarding?1.:smooth(1.-std::abs(delta)/1.9)));
+        double pace=boarding?1.26:isCrouched?1.35:sprint?5.85:fast?3.65:1.65;
+        Vec goal=intent.unit()*(pace*strength);
         Vec old=vel;
-        double push=airborne()?(strength>.03?1.24:.12):turning?13.5:strength<.03?10.3:fast?8.7:7.;
         Vec dv=goal-vel;
+        double push=airborne()?(strength>.03?2.8:.12):boarding?9.:
+            turning?31.:strength<.03?23.:sprint?19.:16.;
+        if(!airborne())push=std::min(push,24.*dv.len());
         vel+=dv.unit()*std::min(dv.len(),h*push);
         Vec p=collide(r,pos+vel*h);
         vel=flat(p-pos)/h;
@@ -216,6 +230,7 @@ struct Walk {
         const double drop=pos.z-p.z;
         if(drop>.25&&!airborne()){
             enter(State::Fall);vertical=0;flightRun=0;
+            coyoteTime=.10;
             for(auto& f:foot){f.planted=false;f.origin=f.point-pos;}
         }
         pos=p;
@@ -225,7 +240,7 @@ struct Walk {
             if(vertical<0)enter(height<.235?State::Reach:State::Fall);
             if(height<=0){
                 impact=sat(-vertical/3.2);
-                height=vertical=0;enter(State::Land);events|=8;
+                height=vertical=coyoteTime=0;enter(boarding?State::Approach:State::Land);events|=8;
                 phase=lead?.5:0.;
                 for(int j:{0,1}){
                     Vec contact=pos+Rot::axis(Z,facingYaw)*Y*(j?.106:-.106)+vel*((j==lead?.19:-.13)/std::max(1.65,speed));
@@ -251,10 +266,18 @@ struct Walk {
         }
     }
     double airStart=0;
-    void step(const Ride& r,double dt,double forward,double lateral,double turn,bool fast,bool jump,bool sprint=false){
+    void step(const Ride& r,double dt,double forward,double lateral,double turn,bool fast,bool jump,bool sprint=false,bool toggleCrouch=false){
         events=0;
         if(!active()||dt<=0)return;
-        if(jump&&out&&blend==1)buffer=.12;
+        if(out&&blend==1){
+            if(jump&&isCrouched){
+                isCrouched=false;jumpBuffer=0;
+            }else if(jump)jumpBuffer=.12;
+            else if(toggleCrouch&&!airborne()){
+                isCrouched=!isCrouched;jumpBuffer=0;
+            }
+            if(sprint)isCrouched=false;
+        }
         carry+=dt;
         constexpr double h=1./240;
         const int steps=int((carry+1e-10)/h);
@@ -293,9 +316,9 @@ struct Walk {
         double shift=-.033*std::sin(2*pi*phase)*weight;
         double thrust=clamp(dot(accel,forward)*.009,-.092,.1);
         double lean=clamp(dot(accel,right)*.009+.009*pivot,-.12,.12);
-        double drop=crouch+.03*tuck;
+        double drop=landingDip+.03*tuck;
         Vec hip=pos+right*shift;
-        hip.z=groundZ+height+.876+bob-drop+.003*std::sin(clock*3);
+        hip.z=groundZ+height+.876+bob-drop-.315*crouchBlend+.003*std::sin(clock*3);
         // Keep both leg lengths constant by lowering the pelvis before the IK solve.
         Vec offset[2],feet[2];
         for(int j:{0,1}){
@@ -307,7 +330,7 @@ struct Walk {
         }
         double chestYaw=clamp(.17*wave+pivot*.028,-.33,.33);
         Vec across=Rot::axis(Z,chestYaw)*right;
-        Vec spine=(Z+forward*(.081+.22*run+2.7*thrust+1.6*drop)+right*(lean*2.)).unit();
+        Vec spine=(Z+forward*(.081+.22*run+2.7*thrust+1.6*drop+.32*crouchBlend)+right*(lean*2.)).unit();
         Vec chest=hip+spine*.415;
         Vec up=inv*Z*((r.vehicle==1?.215:.164)*lift);
         b.hip=lerp(b.hip,local(hip),a)+up;
@@ -334,13 +357,13 @@ struct Walk {
                 boot.z=mix(boot.z,seatTop+.12,1.-std::pow(1.-arch,3));
             }else boot+=Vec{0,sign*.096,.092}*arch;
             b.ankle[j]=boot;
-            Vec pole=inv*(forward+right*(sign*(.095+.58*lift)));
+            Vec pole=inv*(forward+right*(sign*(.095+.58*lift+.15*crouchBlend)));
             b.knee[j]=lerp(b.knee[j],joint(b.thigh[j],boot,pole,.410),smooth(3.2*blend));
             auto& f=foot[j];
             b.shoe[j]=blendRot(b.shoe[j],Rot::axis(Z,f.heading)*Rot::axis(Y,f.tilt+.46*arch)*Rot::axis(X,f.roll));
             Vec shoulder=chest+across*(.187*sign)-Z*(.013*sign*wave);
             double pump=mix(swing,(j==lead?1.:-1.)*(.46+.47*flightRun),tuck);
-            double arm=(.36+.44*run)*pump+.12+.11*run+1.8*crouch-.47*tuck;
+            double arm=(.36+.44*run)*pump+.12+.11*run+1.8*landingDip+.18*crouchBlend-.47*tuck;
             double bend=.31+1.02*run+.58*tuck;
             Vec elbow=shoulder+facing*Vec{-.317*std::sin(arm),.049*sign,-.317*std::cos(arm)};
             Vec hand=elbow+facing*Vec{.351*std::sin(bend-arm),-.016*sign,-.351*std::cos(bend-arm)};
@@ -352,7 +375,7 @@ struct Walk {
             b.elbow[j]=lerp(lerp(b.elbow[j],local(elbow),a)+up,mountElbow,lift);
         }
         Rot orbit=Rot::axis(Z,camYaw);
-        Vec aim=smoothed+Z*(1.18+camHeight)+orbit*Y*.25;
+        Vec aim=smoothed+Z*(1.18+camHeight-.28*crouchBlend)+orbit*Y*.25;
         Vec eye=aim-orbit*X*(3.25*std::cos(camPitch))+Z*(3.25*std::sin(camPitch));
         eye.z=std::max(eye.z,floorAt(eye)+.24);
         cam.eye=lerp(cam.eye,eye,a);cam.fov=mix(cam.fov,65.+run*4.,a);

@@ -470,6 +470,30 @@ void ARearlinePawn::Tick(float DeltaSeconds)
                 return FMath::Max(rl::road(X,Y),Hit.ImpactPoint.Z*.01);
             return rl::road(X,Y);
         };
+        Walker.sweep=[](void* Context,rl::Vec From,rl::Vec To,rl::Vec& OutPos){
+            auto* Self=static_cast<ARearlinePawn*>(Context);
+            FCollisionQueryParams Params(SCENE_QUERY_STAT(RearlineWalk),false,Self);
+            // Leave the bottom 24.5 cm to the step and slope probes.
+            const double Half=(175.-31.5*Self->Walker.crouchBlend-24.5)*.5;
+            const auto Shape=FCollisionShape::MakeCapsule(30.f,float(Half));
+            FVector Start(From.x*100,From.y*100,From.z*100+24.5+Half);
+            FVector Delta((To.x-From.x)*100,(To.y-From.y)*100,0);
+            for(int Pass=0;Pass<2;++Pass){
+                FHitResult Hit;
+                if(!Self->GetWorld()->SweepSingleByChannel(Hit,Start,Start+Delta,FQuat::Identity,ECC_Pawn,Shape,Params)){
+                    if(!Pass)return false;
+                    Start+=Delta;
+                    break;
+                }
+                if(Hit.bStartPenetrating)break;
+                Start=Hit.Location;
+                const FVector Normal=Hit.Normal.GetSafeNormal2D();
+                Delta=FVector::VectorPlaneProject(Delta*(1.-Hit.Time),Normal);
+                if(Delta.IsNearlyZero())break;
+            }
+            OutPos={Start.X*.01,Start.Y*.01,From.z};
+            return true;
+        };
         Walker.toggle(Simulation);
     }
     if(Walker.active()){
@@ -477,8 +501,9 @@ void ARearlinePawn::Tick(float DeltaSeconds)
         Walker.pitch=rl::clamp(Walker.pitch-DY*.004*Look-Axis(EKeys::Gamepad_RightY)*DeltaSeconds*2,-.33,1.05);
         Walker.step(Simulation,FMath::Min(DeltaSeconds,.12f),Down(EKeys::W)-Down(EKeys::S)+Axis(EKeys::Gamepad_LeftY),
             Down(EKeys::D)-Down(EKeys::A)+Axis(EKeys::Gamepad_LeftX),DX*.005*Look+Axis(EKeys::Gamepad_RightX)*DeltaSeconds*3,
-            Down(EKeys::LeftShift)||Down(EKeys::Gamepad_LeftThumbstick),Edge(EKeys::SpaceBar)||Edge(EKeys::Gamepad_FaceButton_Bottom),
-            Down(EKeys::LeftControl)||Down(EKeys::Gamepad_RightShoulder));
+            !Down(EKeys::LeftAlt),Edge(EKeys::SpaceBar)||Edge(EKeys::Gamepad_FaceButton_Bottom),
+            Down(EKeys::LeftShift)||Down(EKeys::Gamepad_LeftThumbstick)||Down(EKeys::Gamepad_RightShoulder),
+            Edge(EKeys::C)||Edge(EKeys::LeftControl)||Edge(EKeys::Gamepad_FaceButton_Right));
         Pose(DeltaSeconds);UpdateSound(false,false);return;
     }
     if (Edge(EKeys::T)) bSlowTime=!bSlowTime;
