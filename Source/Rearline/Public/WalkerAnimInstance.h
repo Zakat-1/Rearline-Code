@@ -6,7 +6,7 @@
 
 namespace rl { struct Walk; }
 
-UCLASS(Blueprintable)
+UCLASS(Blueprintable, BlueprintType)
 class REARLINE_API URearlineWalkerAnimInstance : public UAnimInstance
 {
     GENERATED_BODY()
