@@ -211,7 +211,7 @@ void ARearlinePawn::UpdateGear()
     const auto& B=Geometry.bones;
     auto Segment=[&](int32 Index,rl::Vec Start,rl::Vec End,double Length){
         FVector Dir=ToEngine(End-Start);
-        FQuat Rotation=FRotationMatrix::MakeFromZY(Dir.GetSafeNormal(),ToEngine(Walker.active()?Walker.rightAxis(Simulation):rl::Y)).ToQuat();
+        FQuat Rotation=FRotationMatrix::MakeFromZY(Dir.GetSafeNormal(),ToEngine(Walker.active()?Walker.rightAxis(Simulation):Index==0?rl::lerp(rl::Y,Simulation.s.palm.across,rl::smooth(Simulation.s.palm.reach)):rl::Y)).ToQuat();
         Gear[Index]->SetRelativeTransform(FTransform(Rotation,ToEngine(Start)*100.,FVector(1,1,Dir.Size()/Length)));
     };
     auto Attach=[&](int32 Index,rl::Vec Position,rl::Rot Rotation){
@@ -322,10 +322,11 @@ void ARearlinePawn::UpdateSound(bool bLanded,bool bCrash)
     const double Cut=rl::smooth((Rev/Simulation.bike().redline-.924)/.065)*PipeLoad;
     const double Grind=rl::sat(S.bar.load/400)*rl::sat(S.bar.slip/6.);
     GrindGain=rl::chase(GrindGain,Grind,Grind>GrindGain?62.:13.,Dt);
-    double Amps[]={BikeId==1?Cut*.79:0.,BikeId==0?.32*PipeLoad*rl::smooth((Rev-3500)/3000.):0.,Simulation.rail?GrindGain:0.,Simulation.rail?0.:GrindGain};
+    const double Glove=rl::sat(S.palm.load/32.)*rl::sat(S.palm.slip/6.);
+    double Amps[]={BikeId==1?Cut*.79:0.,BikeId==0?.32*PipeLoad*rl::smooth((Rev-3500)/3000.):0.,Simulation.rail?GrindGain:0.,(Simulation.rail?0.:GrindGain)+.28*Glove};
     for(int I=0;I<4;++I)if(FX[I].IsValid()){
         FX[I]->SetVolumeMultiplier(float(.00001+Level*(I<2?Motor:Hits)*Amps[I]));
-        FX[I]->SetPitchMultiplier(float(Rate*(I<2?rl::clamp(Rev/(I?8300.:10500.),.66,1.35):.76+rl::sat(S.bar.slip/22.)*.64)));
+        FX[I]->SetPitchMultiplier(float(Rate*(I<2?rl::clamp(Rev/(I?8300.:10500.),.66,1.35):I==3 && Glove>0?1.44+.18*Glove:.76+rl::sat(S.bar.slip/22.)*.64)));
     }
     const double Coast=rl::smooth((Rev-2200)/2400)*(1.-PipeLoad);
     if(Overrun){

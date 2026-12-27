@@ -39,10 +39,25 @@ static Posture postureFor(const Spec& b,const Input& input,double phase=0,double
         const double stanceWidth=scooter?.069:mt?.073:.066;
         p.seatStand=p.rack=1;
         for(int i=0;i<2;++i)p.foot[i]=pad+Y*(i?stanceWidth:-stanceWidth);
-        p.hip=pad+Vec{mt?.032:0,0,scooter?.673:mt?.741:.694};
-        p.shoulder=p.hip+(scooter?Vec{.391,0,-.145}:mt?Vec{.395,0,-.133}:Vec{.404,0,-.103});
+        p.hip=pad+Vec{scooter?.043:mt?.013:.045,0,scooter?.686:mt?.744:.685};
+        p.shoulder=p.hip+Vec{.415,0,scooter?.018:mt?-.028:.026};
         // The lower legs stay over the seat while the torso reaches forward.
         p.massShift=(p.hip-seat)*.75+Vec{.058,0,-.037};
+        break;
+    }
+    case Stance::HighKneel:{
+        // Knees on the pillion, shins trailing behind and away from the tail.
+        const Vec pad=scooter?Vec{.133,0,.868}:mt?Vec{.421,0,1.014}:Vec{.438,0,1.006};
+        p.hip=pad+Vec{.282,0,.292};
+        p.shoulder=p.hip+Vec{.29,0,.299};
+        p.highKneel=1;
+        for(int i:{0,1}){
+            const double sign=i?1.:-1.;
+            p.fixedKnee[i]=1;
+            p.knee[i]=pad+Y*(sign*(scooter?.092:.081));
+            p.foot[i]=p.knee[i]+Vec{-.323,.053*sign,.242-(mt?.051:0.)};
+        }
+        p.massShift=(p.hip-seat)*.76+Vec{-.023,0,.011};
         break;
     }
     case Stance::Knee:
@@ -110,6 +125,7 @@ static Posture postureFor(const Spec& b,const Input& input,double phase=0,double
     return p;
 }
 static void blendPosture(Posture& p,const Posture& goal,double alpha){
+    p.highKneel=mix(p.highKneel,goal.highKneel,alpha);
     p.rack=mix(p.rack,goal.rack,alpha);
     p.circlePose=mix(p.circlePose,goal.circlePose,alpha);
     p.seatStand=mix(p.seatStand,goal.seatStand,alpha);

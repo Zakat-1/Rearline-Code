@@ -51,10 +51,6 @@ static void makeWheel(Draw& d,const Spec& b,int front) {
     d.use(steel,Mirror).tube(-Y*.091,Y*.091,.012);
 }
 static Vec grip(const Spec& b,double side) { return {b.base-.283,side*.302,b.cvt?1.141:1.215}; }
-static Vec pivot(const Spec& b) { return {b.base-.21,0,b.cvt?.976:1.053}; }
-static Rot handleRot(const Spec& b,const State& s) {
-    return Rot::axis((pivot(b)-hub(b,1,0)).unit(),s.steer);
-}
 static void controls(Draw& d,Draw& fork,const Spec& b) {
     Vec base=pivot(b),bar=base+Vec{-.021,0,.108};
     Vec h=hub(b,1,0);
@@ -280,7 +276,7 @@ void Scene::pose(const Ride& ride,bool detailed,bool hideRider){
         pose.hip+=adjust;pose.shoulder+=adjust;
         for(int i=0;i<2;++i){pose.foot[i].z-=.065;pose.knee[i].z-=.116;}
     }
-    auto targetGrip=[&](double Side){return model==2?Vec{1.008,Side*.323,1.08}:model==1?Vec{1.08,Side*.336,1.268}:grip(b,Side);};
+    auto targetGrip=[&](double Side){return handleGrip(b,Side);};
     Vec delta=s.rider-pose.massShift-(model==2?Vec{.63,0,.949}:Vec{b.cvt?.41:.665,0,b.cvt?.927:1.065});
     Vec hip=seatHip(s,b);
     Vec chest=pose.shoulder+delta*1.17;
@@ -291,6 +287,13 @@ void Scene::pose(const Ride& ride,bool detailed,bool hideRider){
         Vec crouch=pose.hip+Vec{clamp(delta.x*.18,-.034,.044),delta.y*.38,-.045*pull};
         hip=lerp(hip,crouch,pose.seatStand);
         chest=lerp(chest,crouch+(pose.shoulder-pose.hip)+Vec{0,delta.y*.26,-.041*pull},pose.seatStand);
+    }
+    if(pose.highKneel>.001){
+        // Pivot on loaded knees rather than translating knees with the pelvis.
+        auto kneeCentre=(pose.knee[0]+pose.knee[1])*.5;
+        auto high=kneeCentre+(pose.hip-kneeCentre+delta*.22).unit()*.405;
+        hip=lerp(hip,high,pose.highKneel);
+        chest=lerp(chest,high+(pose.shoulder-pose.hip)+delta*.23,pose.highKneel);
     }
     // Separate mounting the rack from changing sides on it. The signed
     // loading passes through zero in a reversal, the pose weight stays at one.
@@ -309,6 +312,13 @@ void Scene::pose(const Ride& ride,bool detailed,bool hideRider){
         Vec goal=turn*targetGrip(side)+offset-Y*(side*.17);
         Vec v=goal-chest;
         chest+=v.unit()*(std::max(0.,v.len()-.622)*(1-pose.released[j]));
+    }
+    const auto& palm=s.palm;
+    const double drag=smooth(palm.reach)*(1-loose);
+    if(drag>0){
+        Vec dropped=palm.chest-(palm.chest-hip).unit()*.417;
+        hip=lerp(hip,dropped,drag);
+        chest=lerp(chest,palm.chest,drag);
     }
     hip=lerp(hip,s.rider-Z*.08,loose);
     chest=lerp(chest,s.rider+Z*.333+X*.05,loose);
@@ -347,13 +357,14 @@ void Scene::pose(const Ride& ride,bool detailed,bool hideRider){
     for(double sign:{-1.,1.}){
         Vec y=Y*sign;
         int j=sign>0?1:0;
-        Vec shoulder=chest+y*.17;
+        Vec shoulder=chest+lerp(y*.17,palm.across*(sign*.181),drag);
         Vec onBar=turn*targetGrip(sign)+offset;
         Vec free=shoulder+y*.559+Vec{-.13,0,-.139};
         const double release=pose.released[j];
         Vec hand=lerp(onBar,free,release)+Z*(.73*release*(1-release));
+        if(sign==palm.side)hand=lerp(hand,palm.glove,drag);
         hand=lerp(hand,shoulder+Vec{.23,.25*sign,-.41},loose);
-        Vec elbow=joint(shoulder,hand,.323,.31,{-.32,sign*.65,-1});
+        Vec elbow=joint(shoulder,hand,.323,.31+.042*drag,{-.32,sign*.65,-1});
         bones.shoulder[j]=shoulder;
         bones.elbow[j]=elbow;
         bones.wrist[j]=hand;
@@ -402,7 +413,7 @@ void Scene::pose(const Ride& ride,bool detailed,bool hideRider){
         bones.thigh[j]=thigh;
         bones.knee[j]=knee;
         bones.ankle[j]=ankle;
-        bones.shoe[j]=Rot::axis(Z,sign*.074)*Rot::axis(Y,hanging*.63+pose.fixedKnee[j]*.32);
+        bones.shoe[j]=Rot::axis(Z,sign*.074)*Rot::axis(Y,hanging*.63+pose.fixedKnee[j]*.32+1.52*pose.highKneel);
         if(dab>.001){
             auto level=(s.rotation.inverse()*Rot::axis(Z,s.heading)).unit();
             if(level.w<0)level={-level.w,-level.v};

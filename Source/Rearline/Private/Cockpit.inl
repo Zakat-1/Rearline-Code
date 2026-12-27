@@ -42,7 +42,8 @@ static const TArray<FRideKey>& RideKeys(){
         {EKeys::K,TEXT("Перепрыжки")},
         {EKeys::P,TEXT("Круг на упоре")},
         {EKeys::Seven,TEXT("Боком")},
-        {EKeys::LeftControl,TEXT("Спринт пешком")},
+        {EKeys::Eight,TEXT("Высоко на коленях")},
+        {EKeys::LeftControl,TEXT("Спринт / касание рукой")},
         {EKeys::C,TEXT("Сменить камеру")},
         {EKeys::B,TEXT("Вид сбоку")},
         {EKeys::V,TEXT("Свободный обзор")},
@@ -128,7 +129,7 @@ TArray<FString> ARearlinePawn::Rows() const {
     case Panel::Control:return {TEXT("Помощь в езде"),TEXT("Отклик управления"),TEXT("Чувствительность мыши"),TEXT("Угол обзора"),TEXT("Стабилизация"),TEXT("Телеметрия"),TEXT("Подсказки"),TEXT("Камера"),TEXT("Клавиши"),TEXT("Точная настройка")};
     case Panel::Keys:{
         TArray<FString> L={TEXT("Группа")};
-        for(int I=0;I<8;++I)L.Add(RideKeys()[KeyGroup*8+I].Name);
+        for(int I=0;I<8 && KeyGroup*8+I<RideKeys().Num();++I)L.Add(RideKeys()[KeyGroup*8+I].Name);
         L.Add(TEXT("Вернуть все клавиши"));return L;
     }
     case Panel::Extra:return {TEXT("Дистанция камеры"),TEXT("Высота камеры"),TEXT("Скорость слежения"),TEXT("Мёртвая зона"),TEXT("Кривая стиков")};
@@ -144,8 +145,8 @@ FString ARearlinePawn::RowValue(int I) const {
         const TCHAR* Y[]={TEXT("CVT"),TEXT("2026"),TEXT("2025")};return Y[I];
     }
     if(Page==Panel::Keys){
-        if(!I)return FString::Printf(TEXT("%d / 5"),KeyGroup+1);
-        if(I==9)return TEXT("Сброс");
+        if(!I)return FString::Printf(TEXT("%d / %d"),KeyGroup+1,(RideKeys().Num()+7)/8);
+        if(I==Rows().Num()-1)return TEXT("Сброс");
         if(Listening && Row==I)return TEXT("Нажми клавишу");
         return BindingLabel(RideKeys()[8*KeyGroup+I-1].Key);
     }
@@ -233,8 +234,8 @@ void ARearlinePawn::Back(){
 void ARearlinePawn::Adjust(int D){
     if(Page==Panel::Garage){ Row=Cycle(Row,D,3);Preview();return; }
     if(Page==Panel::Keys){
-        if(!Row)KeyGroup=Cycle(KeyGroup,D,5);
-        else if(Row==9)Rebind.Empty();
+        if(!Row)KeyGroup=Cycle(KeyGroup,D,(RideKeys().Num()+7)/8);
+        else if(Row==Rows().Num()-1)Rebind.Empty();
         else Listening=true;
         return;
     }
@@ -645,7 +646,7 @@ void ARearlineHUD::DrawHUD(){
     if(B->Walker.active()){
         Txt(36,H-53,17,B->Walker.near(R)?TEXT("L   Сесть     WASD   Шаг     Shift   Бег     Ctrl   Спринт     Пробел   Прыжок"):TEXT("Подойди к технике     Shift   Бег     Ctrl   Спринт     Пробел   Прыжок"),Snow,true);return;
     }
-    const TCHAR* Poses[]={TEXT("Сидя"),TEXT("На подножках"),TEXT("Стойка на сиденье"),TEXT("На колене"),TEXT("Два колена"),TEXT("На корточках"),TEXT("Перепрыжки"),TEXT("Круг на упоре"),TEXT("Боком"),TEXT("Стопа на бугеле"),TEXT("Сиденье и бугель")};
+    const TCHAR* Poses[]={TEXT("Сидя"),TEXT("На подножках"),TEXT("Стойка на сиденье"),TEXT("На колене"),TEXT("Два колена"),TEXT("На корточках"),TEXT("Перепрыжки"),TEXT("Круг на упоре"),TEXT("Боком"),TEXT("Стопа на бугеле"),TEXT("Сиденье и бугель"),TEXT("Высоко на коленях")};
     const auto& Run=S.airborneFront?S.run:S.previous;
     FString Speed=FString::Printf(TEXT("%.0f"),B->SpeedKmh);
     Txt(33,H-121,58,Speed,Snow,true);
@@ -663,6 +664,9 @@ void ARearlineHUD::DrawHUD(){
     Meter(B->BalanceDegrees,Ice);Meter(B->LiftDegrees,Snow);
     FString Status;
     if(S.crashed)Status=FString::Printf(TEXT("Падение     /     %s   На старт"),*B->BindingLabel(EKeys::R));
+    else if(S.palm.load>1. || S.elapsed-S.palm.last<.55)
+        Status=FString::Printf(TEXT("КАСАНИЕ РУКОЙ    %.2f с    %.1f м"),S.palm.seconds,S.palm.distance);
+    else if(S.palm.reach>.88 && B->Tips)Status=TEXT("ПЕРЧАТКА    Нет контакта");
     else if(S.smoke>.1)Status=FString::Printf(TEXT("БЕРНАУТ     %.0f км/ч   •   колесо"),S.wheel[0].spin*R.bike().rearR*3.6);
     else if(S.noseTime>0 && S.elapsed-S.noseLast<1.2)Status=FString::Printf(TEXT("СТОППИ   %.2f с    %.0f см"),S.noseTime,S.nosePeak*100);
     else if(S.bar.touching && R.rail && B->Tips)Status=FString::Printf(TEXT("БУГЕЛЬ    %s   Вернуть корпус"),*B->BindingLabel(EKeys::Up));

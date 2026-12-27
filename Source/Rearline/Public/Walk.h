@@ -103,13 +103,17 @@ struct Walk {
             double u=f.progress;
             Vec target=home+vel*((1-u)*duration+.5*duty/rate);
             target.z=floorAt(target)+sole;
-            if(target.z>pos.z+sole+.245)target=home+Z*sole;
+            if(target.z>pos.z+sole+.245||floorAt(target+rot*X*.18)>pos.z+.245)target=home+Z*sole;
+            Vec path=lerp(f.origin,target,smooth(u));
+            const Vec travelDelta=flat(path-f.point);
+            const double maxTravel=h*(3.+1.7*speed);
+            if(travelDelta.len()>maxTravel)path+=travelDelta.unit()*(maxTravel-travelDelta.len());
             if(u>=1){
-                plant(j,target,flat(target-f.origin).len()>.067);
+                plant(j,path,flat(path-f.origin).len()>.067);
                 continue;
             }
             double arc=std::sin(pi*u);
-            f.point=lerp(f.origin,target,smooth(u));
+            f.point=path;
             f.heading=f.fromHeading+angle(facingYaw-f.fromHeading)*smooth(u);
             f.tilt=arc*((.54+.81*running)*(1.-u)-.31*u);
             f.roll=chase(f.roll,0,22,h);
@@ -136,8 +140,8 @@ struct Walk {
         }
         // Resolve axes separately to allow sliding along the side of a tall step.
         double limit=pos.z+height+(airborne()?.045:.245);
-        if(floorAt({p.x,pos.y,pos.z})>limit)p.x=pos.x;
-        if(floorAt(p)>limit)p.y=pos.y;
+        if(p.x!=pos.x && floorAt({p.x+std::copysign(.32,p.x-pos.x),pos.y,pos.z})>limit)p.x=pos.x;
+        if(p.y!=pos.y && floorAt({p.x,p.y+std::copysign(.32,p.y-pos.y),pos.z})>limit)p.y=pos.y;
         p.z=floorAt(p);
         return p;
     }

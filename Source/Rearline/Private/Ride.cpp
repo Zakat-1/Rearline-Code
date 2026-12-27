@@ -199,12 +199,31 @@ void Ride::step(const Input& target) {
     in.clutch=u.clutch;
 
 
+    // One lateral control moves the rider and the unloaded bars together.
+    // Keep the contact frame through a reversal while the signed input crosses zero.
+    const bool weaving=s.airborneFront && s.wheel[0].contact() && !s.crashed &&
+        !s.burnout && u.steer*u.side<=0 && std::abs(u.steer+u.side)>.015;
+    const bool settling=s.airborneFront && s.weaveBlend>.01 && std::abs(s.circle)<.04 &&
+        (std::abs(s.lean)>.012 || std::abs(s.weave)>.02 || std::abs(s.omega.z)>.035);
+    s.weaveBlend=chase(s.weaveBlend,weaving||settling?1.:0.,10.,dt);
+    const double weave=s.weaveBlend*smooth((s.wheel[1].gap-.015)/.24)*(1.-smooth(std::abs(s.circle)*3.));
+    s.weave=chase(s.weave,weaving?clamp(in.side+in.steer,-1.,1.):0.,10.,dt);
+    const double bodySide=mix(in.side,.76*s.weave,weave);
     // At a standstill the outside foot is loaded while the rider selects a side.
-    const double balanceSide=in.stance==Stance::Outrigger?in.side*mix(.18,1.,std::max(smooth(s.speed/2.5),smooth(std::abs(in.steer)*4.))):in.side;
+    const double balanceSide=in.stance==Stance::Outrigger?bodySide*mix(.18,1.,std::max(smooth(s.speed/2.5),smooth(std::abs(in.steer)*4.))):bodySide;
+    auto& palm=s.palm;
+    const bool single=u.releaseLeft!=u.releaseRight;
+    const double hand=u.releaseLeft?-1.:1.;
+    const bool reach=u.reach && single && u.stance==Stance::Seat && s.airborneFront &&
+        !s.crashed && s.speed>1.2 && s.pitch>.44 && std::abs(s.circle)<.35;
+    if(palm.reach==0)palm.side=hand;
+    palm.reach=approach(palm.reach,reach&&palm.side==hand?1.:0.,dt*(reach?2.45:3.85));
+    const double stretch=smooth(palm.reach);
     Vec lastCG=s.cg;
     const double dive=smooth((in.front-.42)/.55)*sat(-s.accel/10);
     const double burnLean=(s.speed<2. && in.throttle>.05)?smooth(in.front)*smooth(in.forward):0.;
     Vec rider=seated(b)+s.posture.massShift+Vec{in.forward*(vehicle==2 && in.forward<0?.34:tune::bodyTravel)-(b.cvt?0.:.115)*std::abs(s.circle)*sat(-in.forward)+(b.cvt?.32:.19)*burnLean-clamp(s.accel*.003,-.04,.04)+tune::brakeShift*dive,balanceSide*(.185-.13*std::abs(s.circle)),-.045*std::abs(in.forward)+.015*dive};
+    rider+=Vec{-.104,.108*palm.side,-.059}*stretch;
     if(!s.detached()){
         s.rider=lerp(s.rider,rider,1-std::exp(-(12.-7.*std::abs(s.circle))*dt));
         s.cg=center(b,s.rider);
@@ -220,7 +239,7 @@ void Ride::step(const Input& target) {
     s.circle=chase(s.circle,intent,6.,dt);
     const double circle=smooth(std::abs(s.circle))*smooth((s.pitch-.22)/.38);
     Vec flat=rearTip?cross(f.y,Z).unit():Vec{f.x.x,f.x.y,0}.unit();
-    const double steeringPair=smooth(std::abs(s.circle)*1.5);
+    const double steeringPair=std::max(smooth(std::abs(s.circle)*1.5),weave);
     flat=lerp(flat,cross(f.y,Z).unit(),steeringPair).unit();
     double speed=dot(s.velocity,flat);
     s.speed=std::hypot(s.velocity.x,s.velocity.y);
@@ -234,7 +253,11 @@ void Ride::step(const Input& target) {
     double steerMax=.53/(1+.049*speed*speed);
     if(assist!=Assist::Simulation)
         steerMax*=1.-.45*smooth(in.front+in.rear)*smooth(speed/5.);
-    s.steer=chase(s.steer,in.steer*steerMax*(1.-.98*smooth(std::abs(s.circle)*2.)*(1.-circle)),17,dt);
+    const double roadSteer=in.steer*steerMax*(1.-.98*smooth(std::abs(s.circle)*2.)*(1.-circle));
+    const double freeSteer=clamp(.36*in.steer+.30*in.side,-.39,.39);
+    const double handSteer=-palm.side*(vehicle==1?.81:.725);
+    const double unload=s.airborneFront?smooth((s.wheel[1].gap-.23)/.33)*stretch:0.;
+    s.steer=chase(s.steer,mix(mix(roadSteer,freeSteer,weave),handSteer,unload),17,dt);
     // Require a loaded front brake and a forward rider at walking speed.
     // The throttle and clutch still have to overcome the rear tyre's traction.
     s.burnout=!s.crashed && s.gear==1 && (b.cvt || !in.clutch) && in.rear<.1 &&
@@ -247,6 +270,41 @@ void Ride::step(const Input& target) {
     auto apply=[&](Vec p,Vec F) { force+=F; moment+=cross(p-s.pos,F); };
     auto velocity=[&](Vec p) { return s.velocity+cross(s.omega,p-s.pos)-f.dir(localRate); };
     const Vec J=inertia(b,s.detached()?Vec{b.cgX,0,b.cgZ}:s.rider);
+    // The upper hand is anchored to the rotating bar. The lower palm can
+    // slide, but neither an input nor the pose itself guarantees a contact.
+    palm.load=palm.slip=0;
+    if(palm.reach>0&&!s.detached()){
+        const double sign=palm.side;
+        const Vec gripLocal=pivot(b)+handleRot(b,s)*(handleGrip(b,-sign)-pivot(b));
+        const Vec up=s.rotation.inverse()*Z;
+        const Vec across=s.rotation.inverse()*cross(Z,cross(f.y,Z).unit());
+        const Vec ahead=s.rotation.inverse()*flat;
+        const Vec low=(across*((vehicle==1?.32:.59)*sign)-up*.85-ahead*.08).unit();
+        palm.across=low*sign;
+        const Vec upper=gripLocal+(across*(sign*.58)-up*.79-ahead*.33).unit()*.669;
+        palm.chest=upper+low*.181;
+        const Vec shoulder=palm.chest+low*.181;
+        Vec glove=shoulder+(across*(.23*sign)-up*.97-ahead*.03).unit()*.664;
+        Vec patch=f.at(glove)-Z*.079;
+        const double depth=road(patch.x,patch.y)-patch.z;
+        if(depth>0){
+            patch.z+=depth;
+            glove+=up*depth;
+            if(reach && palm.reach>.956 && s.wheel[0].contact()){
+                const Vec v=velocity(patch);
+                const Vec tangent=Vec{v.x,v.y,0};
+                palm.slip=tangent.len();
+                palm.load=smooth((palm.reach-.956)/.044)*clamp(620.*depth-8.*v.z,0.,65.);
+                if(palm.load>1.){
+                    if(s.elapsed-palm.last>.18)palm.seconds=palm.distance=0.;
+                    palm.seconds+=dt;palm.distance+=palm.slip*dt;palm.last=s.elapsed;
+                    apply(patch,Z*palm.load-tangent*(.43*palm.load/std::max(.23,palm.slip)));
+                }
+            }
+        }
+        palm.patch=patch;
+        palm.glove=glove;
+    }
     // A sliding boot can support part of the load, never pin the chassis.
     const double extend=(s.airborneFront && !s.crashed && in.stance==Stance::Seat)?
         smooth((std::abs(s.circle)-.5)/.42)*smooth((9.-s.speed)/2.)*smooth((s.pitch-.22)/.26):0.;
@@ -360,11 +418,8 @@ void Ride::step(const Input& target) {
     s.bump=chase(s.bump,bump,20,dt);
     // Rear contact steers by camber and rider torque when the fork is unloaded.
     // No position, yaw or pitch is assigned. Lateral force still comes from the tyre ellipse.
-    // Unpaired lateral weight corrections while the front wheel has no steering authority.
-    s.weave=chase(s.weave,(s.airborneFront && !s.crashed && tyre.contact())?
-        (.7*in.side+.3*in.steer)*(1.-smooth(std::abs(s.circle)*3.)):0.,5.,dt);
-    if(std::abs(s.weave)>.001 && tyre.contact() && s.airborneFront)
-        moment+=Z*(s.weave*std::min(.056*tyre.load,J.z*3.6)*smooth(speed/3.));
+    if(weave>.001 && tyre.contact() && s.airborneFront)
+        moment+=Z*(weave*s.weave*std::min(.056*tyre.load,J.z*3.6)*smooth(speed/3.));
     if(circle>.001 && s.airborneFront && tyre.contact() && !s.crashed){
         const double bank=std::asin(clamp(-f.y.z,-1,1));
         const double v=std::max(0.,speed);
@@ -374,7 +429,9 @@ void Ride::step(const Input& target) {
         moment+=Z*(circle*clamp(torque,-.18*tyre.load,.18*tyre.load));
     }
     if(contacts && !s.crashed && assist!=Assist::Simulation) {
-        double turn=std::atan(speed*speed*std::tan(s.steer)/(gravity*b.base));
+        // A raised wheel has no ground steering authority.
+        const double contactSteer=s.airborneFront && (weave>.001||unload>.001)?roadSteer:s.steer;
+        double turn=std::atan(speed*speed*std::tan(contactSteer)/(gravity*b.base));
         double targetRoll=mix((turn*.77+balanceSide*.19)*(1.-std::abs(s.circle)),.51*s.circle*smooth(speed/3.),circle);
         double error=targetRoll-mix(s.lean,std::asin(clamp(-f.y.z,-1,1)),circle);
         double support=(assist==Assist::Training?1.35:1.);
@@ -383,7 +440,7 @@ void Ride::step(const Input& target) {
         moment-=rollAxis*(support*(error*(4100+2600*circle)+dot(s.omega,rollAxis)*(480+430*circle))+m*gravity*s.cg.z*std::sin(std::atan2(-f.y.z,rearTip?std::abs(f.z.z):f.z.z)));
         const double braking=smooth((in.rear+in.front)*3);
         const double sideSpeed=dot(s.velocity,cross(Z,flat));
-        const double desiredYaw=speed*std::tan(s.steer)/b.base;
+        const double desiredYaw=speed*std::tan(contactSteer)/b.base;
         const double slipAngle=std::atan2(sideSpeed,std::max(1.,speed));
         const double yawAccel=tune::yawDamping*(desiredYaw-s.omega.z)+tune::slipCorrection*slipAngle;
         moment+=Z*(J.z*clamp(yawAccel,-34.,34.)*std::max(vertical,braking)*(1.-circle));
@@ -498,7 +555,8 @@ void Ride::step(const Input& target) {
         // Leave pitch acceleration to the solver, including gravity and brake torque.
         const double bank=std::asin(clamp(-f.y.z,-1,1));
         const double v=std::max(0.,dot(s.velocity,ahead));
-        const double targetBank=.58*s.circle*smooth(v/3.)*circle;
+        const double weaveBank=(b.cvt?.32:b.gears==6?.28:.30)*s.weave*weave;
+        const double targetBank=(.58*s.circle*circle+weaveBank)*smooth(v/3.);
         const double turn=gravity*std::tan(clamp(bank,-.8,.8))*v/(v*v+3.);
         const double bankRate=-dot(s.omega,ahead);
         const double rise=-dot(s.omega,side)/std::max(.5,std::cos(bank));

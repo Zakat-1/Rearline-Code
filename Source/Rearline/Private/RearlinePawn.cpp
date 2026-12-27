@@ -343,23 +343,42 @@ void ARearlinePawn::Tick(float DeltaSeconds)
 #if !UE_BUILD_SHIPPING
     if(Audit>=0){
         int Test=Audit/16,F=Audit++%16;
-        if(Test>=48){UKismetSystemLibrary::QuitGame(this,PC,EQuitPreference::Quit,false);return;}
-        int K=Test%16;
+        if(Test>=60){UKismetSystemLibrary::QuitGame(this,PC,EQuitPreference::Quit,false);return;}
+        int K=Test<48?Test%16:16+(Test-48)%4;
         if(!F){
-            BikeId=Test/16;Shop.Current[BikeId]=FFinishSpec{};
+            BikeId=Test<48?Test/16:(Test-48)/4;Shop.Current[BikeId]=FFinishSpec{};
             if(K==14){Page=Panel::Paint;Shop.Current[BikeId].Paint[0]=FColor::Red;Shop.Current[BikeId].Paint[2]=FColor::Green;Shop.Current[BikeId].Rail=false;}
             if(K!=14)Page=Panel::Ride;
             View.mode=5;View.inspect=K==14;RestartRide(!BikeId);
             rl::Input U;
-            if(K<int(rl::Stance::Count))U.stance=rl::Stance(K);
+            if(K<11)U.stance=rl::Stance(K);
+            if(K==16)U.stance=rl::Stance::HighKneel;
             if(K==11)U.stance=rl::Stance::SeatStand;
             if(K==12 || K==7){U.stance=rl::Stance::Outrigger;U.side=K==12?1.:-1.;}
             Simulation.advance(1.46,U);
             if(K==7||K==12){View.mode=4;View.azimuth=rl::pi;View.elevation=.146;View.distance=3.33;}
-            if(K==11){
+            if(K==11||K==16){
                 U.throttle=1;U.forward=-1;
-                for(int Step=0;Step<760 && Simulation.s.pitch<.53;++Step)Simulation.advance(rl::Ride::dt,U);
-                View.mode=4;View.azimuth=-rl::pi/2;View.elevation=.12;View.distance=3.96;
+                for(int Step=0;Step<760 && Simulation.s.pitch<(K==16?.795:.53);++Step)Simulation.advance(rl::Ride::dt,U);
+                View.mode=4;View.azimuth=K==16?2.47:rl::pi/2;View.elevation=K==16?.035:.12;View.distance=K==16?3.4:3.96;
+            }
+            if(K>=17){
+                Simulation.s.pos.x+=32;
+                const auto& S=Simulation.s;
+                for(int Step=0;Step<180;Step++){
+                    const double Pitch=S.pitch-.24*rl::dot(S.omega,S.frame().y);
+                    U.forward=Pitch<.85?-1:Pitch>.93?1:0;
+                    U.throttle=Pitch<.91;U.rear=Pitch>.95?.6:0;
+                    U.reach=Step>=130 && K!=19;
+                    U.releaseLeft=U.reach && K==17;
+                    U.releaseRight=U.reach && K==18;
+                    U.steer=K==19&&Step>=130?1.:0.;
+                    Simulation.advance(1./60,U);
+                    if(S.palm.load>1. && S.palm.reach==1)break;
+                }
+                View.mode=4;View.azimuth=S.heading+rl::pi+(K==17?.26:K==18?-.32:0.);
+                View.elevation=.13;View.distance=3.12;
+                UE_LOG(LogTemp,Display,TEXT("TOUCH model=%d case=%d load=%.3f weave=%.2f"),BikeId,K,S.palm.load,S.weave);
             }
             if(K==13){
                 Walker.toggle(Simulation);
@@ -504,6 +523,7 @@ void ARearlinePawn::Tick(float DeltaSeconds)
             EKeys::Six,EKeys::K,EKeys::P,EKeys::Seven};
         Controls.stance=Simulation.s.input.stance;
         for(int32 I=0;I<9;++I) if(Edge(Numbers[I])) Controls.stance=rl::Stance(I);
+        if(Edge(EKeys::Eight))Controls.stance=rl::Stance::HighKneel;
         if(Edge(EKeys::F))Controls.stance=rl::Stance::SplitRack;
         if(Edge(EKeys::G))Controls.stance=rl::Stance::SeatRack;
         constexpr int32 Stances=int32(rl::Stance::Count);
@@ -511,6 +531,7 @@ void ARearlinePawn::Tick(float DeltaSeconds)
         if(Edge(EKeys::Gamepad_DPad_Right)) Controls.stance=rl::Stance((int(Controls.stance)+1)%Stances);
         Controls.releaseLeft=Down(EKeys::Z)||Down(EKeys::Gamepad_LeftThumbstick);
         Controls.releaseRight=Down(EKeys::X)||Down(EKeys::Gamepad_RightThumbstick);
+        Controls.reach=Down(EKeys::LeftControl)||Down(EKeys::Gamepad_DPad_Down);
         Controls.throttle=Down(EKeys::W)+Axis(EKeys::Gamepad_RightTriggerAxis);
         Controls.rear=Down(EKeys::S)+Axis(EKeys::Gamepad_LeftTriggerAxis);
         Controls.front=Down(EKeys::SpaceBar)||Down(EKeys::Gamepad_LeftShoulder);

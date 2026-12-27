@@ -5,10 +5,10 @@
 
 namespace rl {
 enum class Assist { Training, Sport, Simulation };
-enum class Stance : unsigned { Seat, Pegs, SeatStand, Knee, BothKnees, Squat, Hop, Outrigger, Side, SplitRack, SeatRack, Count };
+enum class Stance : unsigned { Seat, Pegs, SeatStand, Knee, BothKnees, Squat, Hop, Outrigger, Side, SplitRack, SeatRack, HighKneel, Count };
 struct Posture {
     Vec hip,shoulder,foot[2],knee[2],massShift;
-    double fixedKnee[2]{},released[2]{},rack=0,seatStand=0,circlePose=0;
+    double fixedKnee[2]{},released[2]{},rack=0,seatStand=0,circlePose=0,highKneel=0;
 };
 struct Spec {
     const char* name;
@@ -24,7 +24,7 @@ struct Input {
     double throttle=0, rear=0, front=0, steer=0, forward=0, side=0;
     bool clutch=false;
     Stance stance=Stance::Seat;
-    bool releaseLeft=false,releaseRight=false;
+    bool releaseLeft=false,releaseRight=false,reach=false;
 };
 struct Wheel {
     double compression=0, spin=0, angle=0, load=0, gap=0, slip=0;
@@ -69,6 +69,10 @@ struct State {
     double dab=0, footLoad=0;
     Vec boot;
     bool crashed=false, outside=false, airborneFront=false;
+    struct Palm {
+        Vec chest,across,glove,patch;
+        double reach=0,side=0,load=0,seconds=0,distance=0,last=-1,slip=0;
+    } palm;
     BarContact bar;
     RiderFall fall;
     bool backwards=false, overBars=false, stoppie=false;
@@ -105,4 +109,11 @@ public:
     void advance(double seconds, const Input& target);
 };
 Vec hub(const Spec& b,int index,double compression);
+inline Vec pivot(const Spec& b){return {b.base-.21,0,b.cvt?.976:1.053};}
+inline Rot handleRot(const Spec& b,const State& s){
+    return Rot::axis((pivot(b)-hub(b,1,0)).unit(),s.steer);
+}
+inline Vec handleGrip(const Spec& b,double side){
+    return b.cvt?Vec{b.base-.283,side*.302,1.141}:b.gears==6?Vec{1.008,side*.323,1.08}:Vec{1.08,side*.336,1.268};
+}
 }
