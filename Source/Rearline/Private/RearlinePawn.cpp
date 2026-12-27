@@ -1,4 +1,6 @@
 #include "RearlinePawn.h"
+#include "WalkerAnimInstance.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "CanvasItem.h"
 #include "Engine/Engine.h"
 #include "Engine/Font.h"
@@ -65,6 +67,12 @@ ARearlinePawn::ARearlinePawn()
 {
     PrimaryActorTick.bCanEverTick = true;
     RootComponent = CreateDefaultSubobject<USceneComponent>(TEXT("SimulationRoot"));
+    WalkerMesh = CreateDefaultSubobject<USkeletalMeshComponent>(TEXT("WalkerMesh"));
+    WalkerMesh->SetupAttachment(RootComponent);
+    WalkerMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    WalkerMesh->SetCanEverAffectNavigation(false);
+    WalkerMesh->SetVisibility(false);
+    WalkerMesh->AddTickPrerequisiteActor(this);
     for (int32 Index=0; Index<rl::PartCount; ++Index)
     {
         UProceduralMeshComponent* Piece = CreateDefaultSubobject<UProceduralMeshComponent>(
@@ -312,8 +320,11 @@ void ARearlinePawn::Pose(float DeltaSeconds)
         Parts[Index]->SetWorldLocationAndRotation(ToEngine(F.p)*100.0,
             FRotationMatrix::MakeFromXZ(ToEngine(F.x),ToEngine(F.z)).ToQuat());
     }
-    Parts[rl::Rider]->SetVisibility(!View.inspect);
-    Parts[rl::Helmet]->SetVisibility(!View.inspect && (View.mode!=1 || Simulation.s.crashed));
+    const bool bUseSkeletalWalker = Walker.active() && Walker.blend >= 0.99 &&
+        WalkerMesh && WalkerMesh->GetSkeletalMeshAsset() != nullptr;
+    if (WalkerMesh) WalkerMesh->SetVisibility(bUseSkeletalWalker);
+    Parts[rl::Rider]->SetVisibility(!bUseSkeletalWalker && !View.inspect);
+    Parts[rl::Helmet]->SetVisibility(!bUseSkeletalWalker && !View.inspect && (View.mode!=1 || Simulation.s.crashed));
     View.fov=FieldOfView;
     View.horizon=HorizonStability;
     CameraState=View.update(Simulation,Geometry,DeltaSeconds);
@@ -327,7 +338,16 @@ void ARearlinePawn::Pose(float DeltaSeconds)
                 CameraState.eye=rl::lerp(CameraState.target,CameraState.eye,FMath::Max(.05f,Hit.Time-.015f));
         }
     }
-    if(Geometry.authoredRider) UpdateGear();
+    if (bUseSkeletalWalker)
+    {
+        for (auto& Piece : Gear) Piece->SetVisibility(false);
+        WalkerMesh->SetWorldLocationAndRotation(
+            FVector(Walker.pos.x * 100., Walker.pos.y * 100., (Walker.pos.z + Walker.height) * 100. + WalkerMeshZOffset),
+            FRotator(0., FMath::RadiansToDegrees(Walker.facingYaw) + WalkerMeshYawOffset, 0.));
+        if (auto* Anim = Cast<URearlineWalkerAnimInstance>(WalkerMesh->GetAnimInstance()))
+            Anim->SyncFromWalk(Walker, DeltaSeconds);
+    }
+    else if(Geometry.authoredRider) UpdateGear();
     FlexTail();
     UpdateScrape();
     UpdateSmoke();

@@ -9,6 +9,7 @@
 
 class UProceduralMeshComponent;
 class UStaticMeshComponent;
+class USkeletalMeshComponent;
 class UMaterialInterface;
 class UAudioComponent;
 class USoundWave;
@@ -146,6 +147,21 @@ private:
     void UpdateGeometry(int32 Part);
     void LoadScooter();
     void Pose(float DeltaSeconds);
+
+public:
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Rearline|Walk")
+    TObjectPtr<USkeletalMeshComponent> WalkerMesh;
+    UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category="Rearline|Walk")
+    float WalkerMeshYawOffset = -90.f;
+    UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category="Rearline|Walk")
+    float WalkerMeshZOffset = 0.f;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Rearline|Audio")
+    TArray<TObjectPtr<USoundWave>> FootstepSounds;
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Rearline|Audio")
+    TObjectPtr<USoundWave> JumpSound;
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Rearline|Audio")
+    TObjectPtr<USoundWave> LandSound;
 };
 
 UCLASS()

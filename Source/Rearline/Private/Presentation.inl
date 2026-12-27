@@ -308,6 +308,25 @@ void ARearlinePawn::SelectExhaust(bool bScooter){
 }
 void ARearlinePawn::UpdateSound(bool bLanded,bool bCrash)
 {
+    if(Walker.active() && Walker.events){
+        const bool Landing=(Walker.events&8)!=0, Push=(Walker.events&4)!=0;
+        const double Pace=rl::sat(Walker.vel.len()/5.85);
+        const double Vol=Landing?.25*Walker.impact:Push?.095:.061+.085*Pace;
+        USoundWave* Sample=Landing?LandSound.Get():Push?JumpSound.Get():nullptr;
+        if(!Landing && !Push){
+            int32 Count=0;
+            for(const auto& Step:FootstepSounds)
+                if(Step && FMath::RandHelper(++Count)==0)Sample=Step.Get();
+        }
+        if(Sample){
+            const float Pitch=Landing||Push?1.f:FMath::FRandRange(.94f,1.06f);
+            UGameplayStatics::PlaySound2D(this,Sample,float(Hits*Vol),Pitch);
+        }else if(Impacts.Num()==2){
+            const double Pitch=Landing?1.08:Push?1.79:1.55+.18*Pace+((Walker.events&1)?.055:-.055)+.035*std::sin(Walker.clock*11.);
+            UGameplayStatics::PlaySound2D(this,Impacts[0],float(Hits*Vol),float(Pitch));
+            if(Landing||Push)UGameplayStatics::PlaySound2D(this,Impacts[1],float(Hits*Vol*.10),1.96f);
+        }
+    }
     if(Loops.Num()!=6 || Impacts.Num()!=2)return;
     const auto& S=Simulation.s;
     const double Dt=GetWorld()->GetDeltaSeconds();
@@ -346,13 +365,5 @@ void ARearlinePawn::UpdateSound(bool bLanded,bool bCrash)
     }
     Loops[4]->SetVolumeMultiplier(float(.001+Wind*Level*.28*rl::sat(S.speed/32)));
     Loops[5]->SetVolumeMultiplier(float(.001+Wind*Level*.152*rl::sat(S.speed/17)*(S.wheel[0].contact()?1.:0.)));
-    if(Walker.active() && Walker.events){
-        const bool Landing=(Walker.events&8)!=0, Push=(Walker.events&4)!=0;
-        const double Pace=rl::sat(Walker.vel.len()/5.85);
-        const double Vol=Landing?.25*Walker.impact:Push?.095:.061+.085*Pace;
-        const double Pitch=Landing?1.08:Push?1.79:1.55+.18*Pace+((Walker.events&1)?.055:-.055)+.035*std::sin(Walker.clock*11.);
-        UGameplayStatics::PlaySound2D(this,Impacts[0],float(Hits*Vol),float(Pitch));
-        if(Landing||Push)UGameplayStatics::PlaySound2D(this,Impacts[1],float(Hits*Vol*.10),1.96f);
-    }
     if(bCrash || bLanded)UGameplayStatics::PlaySound2D(this,Impacts[bCrash?1:0],Hits*(bCrash?.57f:.37f),float(Rate));
 }
