@@ -1,0 +1,11 @@
+using UnrealBuildTool;
+
+public class Rearline : ModuleRules
+{
+    public Rearline(ReadOnlyTargetRules Target) : base(Target)
+    {
+        PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
+        PrivateDependencyModuleNames.AddRange(new[] { "AudioMixer", "SlateCore" });
+        PublicDependencyModuleNames.AddRange(new[] { "Core", "CoreUObject", "Engine", "InputCore", "ProceduralMeshComponent" });
+    }
+}
