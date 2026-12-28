@@ -8,6 +8,8 @@
 #include "RearlineQaComponent.h"
 #include "RearlinePresentation.h"
 #include "Engine/Engine.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 #include "Camera/CameraTypes.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/SkyLightComponent.h"
@@ -95,6 +97,24 @@ void ARearlinePawn::BeginPlay()
     // Both track instances and contact effects use absolute simulation coordinates.
     SetActorTransform(FTransform::Identity);
     Simulation.assist = rl::Assist::Sport;
+    // The original lot is procedural. Opt in on maps with visibility collision.
+    if (FParse::Param(FCommandLine::Get(),TEXT("RideSurface")))
+    {
+        Simulation.surfaceContext=this;
+        Simulation.surface=[](void* Context,double X,double Y,double HintZ) -> rl::Surface {
+            auto* Self=static_cast<ARearlinePawn*>(Context);
+            FCollisionQueryParams Params(SCENE_QUERY_STAT(RearlineSurface),false,Self);
+            const FVector Start(X*100,Y*100,HintZ*100+50);
+            FHitResult Hit;
+            if (Self->GetWorld()->LineTraceSingleByChannel(Hit,Start,Start-FVector(0,0,550),ECC_Visibility,Params)
+                && !Hit.bStartPenetrating && Hit.ImpactNormal.Z>0)
+            {
+                const auto& N=Hit.ImpactNormal;
+                return {Hit.ImpactPoint.Z*.01,{N.X,N.Y,N.Z}};
+            }
+            return {rl::road(X,Y),rl::Z};
+        };
+    }
     if (!Surface)
     {
         Surface = LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/Rearline/M_Ride.M_Ride"));

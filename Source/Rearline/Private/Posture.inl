@@ -2,11 +2,8 @@
 // Each pose changes the rider mass distribution independently of the visual IK.
 static Posture postureFor(const Spec& b,const Input& input,double phase=0,double side=1,double bank=0) {
     const bool scooter=b.cvt;
-    const Vec seat=scooter ? Vec{.245,0,.892}:Vec{.524,0,1.007};
-    const bool mt=b.gears==6;
-    const Vec deck=scooter ? Vec{.619,0,.429}:mt?Vec{.544,0,.497}:Vec{.602,0,.489};
-    const Vec top=scooter ? Vec{.185,0,.887}:Vec{.475,0,.994};
-    const double footWidth=scooter?.137:mt?.196:.172;
+    const Vec seat=b.seat, deck=b.deck, top=b.top;
+    const double footWidth=b.footWidth;
     Posture p{};
     p.hip=seat;
     p.shoulder=seat+Vec{.166,0,.38};
@@ -20,38 +17,35 @@ static Posture postureFor(const Spec& b,const Input& input,double phase=0,double
     case Stance::SeatRack:{
         const bool high=input.stance==Stance::SeatRack;
         p.rack=1.;
-        p.foot[0]=high?top+Vec{-.07,-.09,.006}:deck+Vec{.076,-footWidth,.002};
+        p.foot[0]=high?b.ankleTop+Vec{-.07,-.09,.006}:deck+Vec{.076,-footWidth,.002};
         p.foot[1]=barEnd(b,1)+Vec{.009,-.028,.095};
-        p.hip=(scooter?Vec{.245,0,1.116}:Vec{.363,0,1.246})+Vec{high?-.086:0,0,high?.218:0};
+        p.hip=seat+(scooter?Vec{0,0,.224}:Vec{-.161,0,.239})+Vec{high?-.086:0,0,high?.218:0};
         p.shoulder=p.hip+(high?Vec{.402,0,.108}:Vec{.276,0,.312});
         p.massShift=(p.hip-seat)*.81+Vec{-.048,0,.014};
         break;
     }
     case Stance::Pegs:
-        p.hip=deck+Vec{scooter?-.116:mt?-.055:-.072,0,mt?.818:.758};
-        p.shoulder=p.hip+(scooter?Vec{.163,0,.373}:mt?Vec{.273,0,.313}:Vec{.204,0,.361});
+        p.hip=b.pegHip;
+        p.shoulder=p.hip+b.pegShoulder;
         p.massShift=p.hip-seat+Vec{-.041,0,-.013};
         break;
     case Stance::SeatStand:{
         // Ankle centres over the pillion pad, including the sole thickness.
-        // MT uses the same chassis-space offsets as the seated rig in Scene.
-        const Vec pad=scooter?Vec{.086,0,.895}:mt?Vec{.291,0,1.008}:Vec{.304,0,1.027};
-        const double stanceWidth=scooter?.069:mt?.073:.066;
         p.seatStand=p.rack=1;
-        for(int i=0;i<2;++i)p.foot[i]=pad+Y*(i?stanceWidth:-stanceWidth);
-        p.hip=pad+Vec{scooter?.043:mt?.013:.045,0,scooter?.686:mt?.744:.685};
-        p.shoulder=p.hip+Vec{.415,0,scooter?.018:mt?-.028:.026};
+        for(int i=0;i<2;++i)p.foot[i]={b.standPad.x,i?b.standPad.y:-b.standPad.y,b.standPad.z};
+        p.hip=b.standHip;
+        p.shoulder=p.hip+b.standShoulder;
         // The lower legs stay over the seat while the torso reaches forward.
         p.massShift=(p.hip-seat)*.75+Vec{.058,0,-.037};
         break;
     }
     case Stance::CrossKnee:{
         // Left knee on the pillion. Right boot stays on its original peg.
-        const Vec pad=scooter?Vec{.128,-.062,.868}:mt?Vec{.354,-.053,1.014}:Vec{.355,-.05,1.006};
+        const Vec pad=b.crossKnee;
         p.fixedKnee[0]=p.crossKnee=1;
         p.knee[0]=pad;
-        p.foot[0]=pad+Vec{-.239,.302,.133-(mt?.051:0.)};
-        p.hip=pad+Vec{scooter?.247:.295,.032,scooter?.309:.262};
+        p.foot[0]=pad+Vec{-.239,.302,.133};
+        p.hip={seat.x+(scooter?.130:.126),pad.y+.032,pad.z+(scooter?.309:.262)};
         p.shoulder=p.hip+Vec{.32,.014,.265};
         p.massShift=(p.hip-seat)*.72+Vec{-.041,-.027,0};
         break;
@@ -61,7 +55,7 @@ static Posture postureFor(const Spec& b,const Input& input,double phase=0,double
         p.hip=top+Vec{input.stance==Stance::Knee?.153:.089,0,input.stance==Stance::Knee?.298:.362};
         p.shoulder=p.hip+(scooter&&input.stance==Stance::BothKnees?Vec{.38,0,.172}:Vec{.213,0,.36});
         for(int i=0;i<(input.stance==Stance::Knee?1:2);++i){
-            p.foot[i]=top+Vec{scooter?-.278:-.29,i?.122:-.122,scooter?.088:.068};
+            p.foot[i]=b.ankleTop+Vec{scooter?-.278:-.29,i?.122:-.122,scooter?.088:.068};
             p.fixedKnee[i]=1;
         }
         p.massShift=p.hip-seat+Vec{input.stance==Stance::Knee?-.031:-.067,0,.014};
@@ -69,7 +63,7 @@ static Posture postureFor(const Spec& b,const Input& input,double phase=0,double
     case Stance::Squat:
         p.hip=top+Vec{-.026,0,.311};
         p.shoulder=p.hip+Vec{.32,0,.267};
-        for(int i=0;i<2;++i)p.foot[i]=top+Y*(i?.094:-.094);
+        for(int i=0;i<2;++i)p.foot[i]=b.ankleTop+Y*(i?.094:-.094);
         p.massShift=p.hip-seat+Vec{.089,0,.016};
         break;
     case Stance::Hop:
@@ -86,16 +80,15 @@ static Posture postureFor(const Spec& b,const Input& input,double phase=0,double
         const double peg=-weight;
         p.rack=1;
         p.circlePose=hop?0.:1.;
-        p.hip={hop?(scooter?.211:.435):(scooter?.146:.213),
+        p.hip={seat.x+(hop?(scooter?-.034:-.089):(scooter?-.099:-.311)),
             (hop?.053*weight:peg*(scooter?.178:.115))-.064*bank,
-            (hop?top.z+.703:(scooter?1.252:mt?1.593:1.544))+flight*.135-sink};
+            (hop?top.z+.703:b.outriggerHeight)+flight*.135-sink};
         p.shoulder=p.hip+Vec{.404,(hop?-.043:.114)*weight,hop?.106-.14*flight:scooter?.106:-.125};
         for(int i=0;i<2;++i){
             double dir=i?1.:-1.;
             double freeLeg=.5*(1.-dir*weight);
-            Vec support=hop?top+Vec{-.064,.092*dir,0}:
+            Vec support=hop?b.ankleTop+Vec{-.064,.092*dir,0}:
                 scooter?Vec{-.115,.244*peg,.702}:barEnd(b,peg)+Vec{.072,-.046*peg,.095};
-            if(mt&&!hop)support.z+=.065;
             Vec raised=hop?Vec{-.18,.151*dir,.201}:Vec{.205,peg*((scooter?.157:.291)+.06*std::abs(bank)),scooter?-.128:-.147};
             p.foot[i]=support+raised*freeLeg+Vec{-.059,dir*.037,.237}*flight;
         }
@@ -112,7 +105,7 @@ static Posture postureFor(const Spec& b,const Input& input,double phase=0,double
     default:break;
     }
     for(int i=0;i<2;++i){
-        Vec reach=mt?Vec{1.043,i?.323:-.323,1.196}:scooter?Vec{b.base-.283,i?.302:-.302,1.141}:Vec{1.08,i?.336:-.336,1.268};
+        const Vec reach=handleGrip(b,i?1.:-1.);
         const bool gripRequired=input.stance==Stance::Outrigger || input.stance==Stance::SeatStand;
         const bool released=(i?input.releaseRight:input.releaseLeft) || (!gripRequired && (p.shoulder+Y*(i?.17:-.17)-reach).len()>.68);
         p.released[i]=released?1.:0.;

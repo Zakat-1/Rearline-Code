@@ -17,38 +17,54 @@ constexpr Spec machines[]={
     {"S-01",true,84,1.255,.238,.243,.465,.445,
      25,8100,10900,.018,8.5,1.29,.53,32,
      {26000,23500},{1600,1300},{.098,.088},{340,442},{.32,.265},
-     {16.8,5.9}},
+     {16.8,5.9},1,
+     {.245,0,.892},{.619,0,.429},{.972,.302,1.141},{-.402,.121,.761},{.41,0,.927},
+     .137,.812,{.185,0,.887},{.185,0,.887},{.503,0,1.187},{.163,0,.373},
+     {.086,.069,.895},{.129,0,1.581},{.415,0,.018},{.128,-.062,.868},
+     1.252,.105,0,{10,23,21},
+     1700,5550,1770,.095,.115,.846,.06,.27,tune::bodyTravel,.725,.426,false,false,false},
     // Whole drivetrain ratios. Torque curves, tyre coefficients and damping are estimates.
     {"YZ450F",false,110.2,1.476,.326,.334,.671,.567,
      49,7100,11400,.038,12,1.22,.57,43,
      {30300,24900},{2050,1740},{.295,.31},{460,655},{.72,.59},
-     {18.2,14.4,11.8,9.95,8.4},5},
+     {18.2,14.4,11.8,9.95,8.4},5,
+     {.524,0,1.007},{.602,0,.489},{1.08,.336,1.268},{-.343,.103,1.008},{.665,0,1.065},
+     .172,.986,{.475,0,.994},{.475,0,.994},{.53,0,1.247},{.204,0,.361},
+     {.304,.066,1.027},{.349,0,1.712},{.415,0,.026},{.355,-.05,1.006},
+     1.544,.31,.085,{14,38,36},
+     1650,3220,1770,.095,.203,1.06,.06,.25,tune::bodyTravel,1.19,.445,false,true,true},
     {"MT-09 SP",false,194,1.43,.326,.334,.72,.539,
      93,7000,10800,.076,8.9,1.32,.49,62,
      {45200,37300},{3010,2650},{.117,.13},{535,1060},{1.07,.75},
-     {12.72,9.47,7.79,6.65,5.92,5.27},6}
+     {12.72,9.47,7.79,6.65,5.92,5.27},6,
+     {.489,0,.891},{.544,0,.432},{1.008,.323,1.08},{-.343,.103,1.008},{.63,0,.949},
+     .196,.868,{.44,0,.878},{.475,0,.929},{.454,0,1.199},{.273,0,.313},
+     {.291,.073,.943},{.269,0,1.636},{.415,0,-.028},{.354,-.053,.898},
+     1.477,.33,.032,{22,57,53},
+     1250,2650,1310,.066,.119,1.24,.20,.20,.34,.98,.415,true,false,false}
 };
-Vec seated(const Spec& b) { return b.cvt ? Vec{.41,0,.927} : (b.gears==6?Vec{.63,0,.949}:Vec{.665,0,1.065}); }
 Vec center(const Spec& b,Vec rider) {
     return (Vec{b.cgX,0,b.cgZ}*b.mass+rider*riderMass)/(b.mass+riderMass);
 }
 Vec inertia(const Spec& b,Vec r) {
     Vec dr=r-Vec{b.cgX,0,b.cgZ};
     double m=riderMass*b.mass/(b.mass+riderMass);
-    return (b.gears==6?Vec{22.,57.,53.}:Vec{b.cvt?10.:14.,b.cvt?23.:38.,b.cvt?21.:36.})
+    return b.chassisInertia
         +Vec{dr.y*dr.y+dr.z*dr.z,dr.x*dr.x+dr.z*dr.z,dr.y*dr.y+dr.x*dr.x}*m;
 }
 // Compact rigid rider with independent momentum and ground contacts after release.
-void integrateFall(RiderFall& a,double dt){
+void integrateFall(const Ride& ride,RiderFall& a,double dt){
     a.age+=dt;
     Vec force=-Z*(riderMass*gravity), moment{};
     auto ground=[&](Vec offset,double radius){
         Vec arm=a.rotation*offset-Z*radius, p=a.pos+arm;
-        double depth=road(p.x,p.y)-p.z;
+        const Surface groundHit=ride.surfaceAt(p.x,p.y,p.z);
+        const Vec up=groundHit.normal;
+        double depth=(groundHit.z-p.z)*up.z;
         if(depth<=0)return;
-        Vec v=a.velocity+cross(a.omega,arm), slide{v.x,v.y,0};
-        double n=std::max(0.,depth*55000.-v.z*1450.);
-        Vec reaction=Z*n-slide*(.59*n/std::max(.32,slide.len()));
+        Vec v=a.velocity+cross(a.omega,arm), slide=v-up*dot(v,up);
+        double n=std::max(0.,depth*55000.-dot(v,up)*1450.);
+        Vec reaction=up*n-slide*(.59*n/std::max(.32,slide.len()));
         force+=reaction;
         moment+=cross(arm,reaction)-a.omega*(n*.018);
     };
@@ -68,14 +84,22 @@ const Spec& spec(int index) { return machines[index>=0 && index<3 ? index:0]; }
 Vec hub(const Spec& b,int i,double c) {
     return i==0 ? Vec{.075*c,0,b.rearR+c} : Vec{b.base-.29*c,0,b.frontR+c};
 }
+Surface Ride::surfaceAt(double x,double y,double hintZ) const {
+    if(!surface)return {road(x,y),Z};
+    Surface hit=surface(surfaceContext,x,y,hintZ);
+    hit.normal=hit.normal.unit();
+    if(!(hit.normal.z>0))hit.normal=Z;
+    return hit;
+}
 void Ride::reset(int id) {
     auto keep=(vehicle==id?s.record:Attempt{});
     vehicle=id>=0 && id<3?id:0;
+    wear=0;
     s=State{};
     s.record=keep;
     const auto& b=bike();
     s.posture=postureFor(b,{});
-    s.rider=seated(b);
+    s.rider=b.seatedMass;
     s.cg=center(b,s.rider);
     double drop[2]{};
     for(int i=0;i<2;++i){
@@ -83,11 +107,12 @@ void Ride::reset(int id) {
         s.wheel[i].compression=f/b.spring[i];
         drop[i]=s.wheel[i].compression+f/178000;
     }
-    s.rotation=Rot::axis(Y,(drop[1]-drop[0])/b.base);
-    s.pos=Vec{startX,0,road(startX,0)-drop[0]}+s.rotation*s.cg;
-    s.pitch=(drop[0]-drop[1])/b.base;
+    const Surface start=surfaceAt(startX,0,0);
+    s.pitch=(drop[0]-drop[1])/b.base-std::atan2(start.normal.x,start.normal.z);
+    s.rotation=Rot::axis(Y,-s.pitch);
+    s.pos=Vec{startX,0,start.z-drop[0]}+s.rotation*s.cg;
     s.balance=std::atan2(s.cg.x-.075*s.wheel[0].compression,s.cg.z-b.rearR-s.wheel[0].compression);
-    s.engine=(b.cvt?1700:vehicle==2?1250:1650)*rpmToRad;
+    s.engine=b.startRPM*rpmToRad;
     s.ratio=b.ratio[0];
     remainder=0;
     ticks=0;
@@ -95,7 +120,7 @@ void Ride::reset(int id) {
 void Ride::shift(int d) {
     if(bike().cvt || s.crashed || s.shiftTime>0) return;
     int g=std::clamp(s.gear+d,1,bike().gears);
-    if(g!=s.gear){ s.gear=g; s.shiftTime=vehicle==2?.066:.095; }
+    if(g!=s.gear){ s.gear=g; s.shiftTime=bike().shiftSeconds; }
 }
 void Ride::advance(double seconds, const Input& target) {
     if(!std::isfinite(seconds) || seconds<0) return;
@@ -117,7 +142,7 @@ void Ride::powertrain(double& torque) {
         double ratio=clamp((5900+gas*2300)*rpmToRad/std::max(1.,v),b.ratio[1],b.ratio[0]);
         s.ratio=chase(s.ratio,ratio,9,dt);
     } else s.ratio=b.ratio[s.gear-1];
-    double launch=b.cvt?5550:vehicle==2?2650:3220;
+    double launch=b.launchRPM;
     double engage=smooth((rpm-launch+1150)/2000);
     if(!b.cvt && (s.input.clutch || s.shiftTime>0)) engage=0;
     if(s.crashed) engage=0;
@@ -127,11 +152,11 @@ void Ride::powertrain(double& torque) {
     // Nonlinear torque curve and a friction clutch. Use the reflected wheel
     // inertia in the slip correction to avoid alternating clutch impulses.
     double x=rpm/b.peakRPM;
-    double curve=b.cvt ? .48+.52*std::exp(-std::pow((x-1)*2.65,2.0)) : vehicle==2?1.-.33*(x-1)*(x-1)-.087*smooth((rpm-8300)/1900):1.-.55*(x-1)*(x-1);
+    double curve=b.cvt ? .48+.52*std::exp(-std::pow((x-1)*2.65,2.0)) : b.highRevCurve?1.-.33*(x-1)*(x-1)-.087*smooth((rpm-8300)/1900):1.-.55*(x-1)*(x-1);
     double limiter=1-smooth((rpm-b.redline+520)/520);
     double drive=gas*curve*limiter*b.torque*(1-smooth((s.speed-b.maxSpeed+2.5)/2.5));
-    double loss=(b.cvt?.115:(vehicle==2?.119:.203)*(1.-.8*gas))*b.torque*x;
-    double idle=clamp(((vehicle==2?1310:1770)-rpm)*.047,0,b.torque*.6);
+    double loss=(b.cvt?b.engineLoss:b.engineLoss*(1.-.8*gas))*b.torque*x;
+    double idle=clamp((b.idleRPM-rpm)*.047,0,b.torque*.6);
     double diff=s.engine-v*s.ratio;
     double k=1/(1/b.engineI+s.ratio*s.ratio/b.inertia[0]);
     double cap=b.torque*s.clutch*1.65;
@@ -147,9 +172,9 @@ void Ride::powertrain(double& torque) {
         const double pull=smooth(-s.input.forward);
         const double rise=std::max(0.,-dot(s.omega,s.rotation*Y));
         const double winding=std::abs(s.circle);
-        const double normal=mix(b.cvt?.545:.66,b.cvt?.846:vehicle==1?1.06:1.24,pull);
-        const double load=mix(normal,.07+.22*pull,smooth((s.pitch-(vehicle==2?.20:.06))/.67));
-        const double budget=std::max(0.,load+(b.cvt?.06:.15)*winding*pull-(vehicle==2?.20:vehicle==1?.25:.27)*rise-.48*sat(s.input.forward));
+        const double normal=mix(b.cvt?.545:.66,b.pullLoad,pull);
+        const double load=mix(normal,.07+.22*pull,smooth((s.pitch-b.liftPitch)/.67));
+        const double budget=std::max(0.,load+(b.cvt?.06:.15)*winding*pull-b.riseLoss*rise-.48*sat(s.input.forward));
         const double capNm=(b.mass+riderMass)*gravity*b.rearR*budget*s.input.throttle/(s.ratio*.935);
         coupling=std::min(coupling,capNm);
         if(coupling==capNm && rpm>(b.cvt?5750.:4100.))drive=std::min(drive,coupling+loss);
@@ -195,7 +220,7 @@ void Ride::step(const Input& target) {
     const bool reach=palm.ready>=.085;
     palm.reach=approach(palm.reach,reach?1.:0.,dt*(reach?2.25:2.4));
     const double stretch=smooth(palm.reach);
-    const double release=vehicle==1?smooth((palm.reach-.415)/.585):stretch;
+    const double release=b.delayedRelease?smooth((palm.reach-.415)/.585):stretch;
     if(u.reach || palm.reach>0){
         u.releaseLeft=reach && palm.side<0;
         u.releaseRight=reach && palm.side>0;
@@ -238,7 +263,7 @@ void Ride::step(const Input& target) {
     Vec lastCG=s.cg;
     const double dive=smooth((in.front-.42)/.55)*sat(-s.accel/10);
     const double burnLean=(s.speed<2. && in.throttle>.05)?smooth(in.front)*smooth(in.forward):0.;
-    Vec rider=seated(b)+s.posture.massShift+Vec{in.forward*(vehicle==2 && in.forward<0?.34:tune::bodyTravel)-(b.cvt?0.:.115)*std::abs(s.circle)*sat(-in.forward)+(b.cvt?.32:.19)*burnLean-clamp(s.accel*.003,-.04,.04)+tune::brakeShift*dive,balanceSide*(.185-.13*std::abs(s.circle)),-.045*std::abs(in.forward)+.015*dive};
+    Vec rider=b.seatedMass+s.posture.massShift+Vec{in.forward*(in.forward<0?b.pullTravel:tune::bodyTravel)-(b.cvt?0.:.115)*std::abs(s.circle)*sat(-in.forward)+(b.cvt?.32:.19)*burnLean-clamp(s.accel*.003,-.04,.04)+tune::brakeShift*dive,balanceSide*(.185-.13*std::abs(s.circle)),-.045*std::abs(in.forward)+.015*dive};
     rider+=Vec{b.cvt?-.104:-.246,.062*palm.side,b.cvt?-.035:.135}*stretch;
     if(!s.detached()){
         s.rider=lerp(s.rider,rider,1-std::exp(-(12.-7.*std::abs(s.circle))*dt));
@@ -271,7 +296,7 @@ void Ride::step(const Input& target) {
         steerMax*=1.-.45*smooth(in.front+in.rear)*smooth(speed/5.);
     const double roadSteer=in.steer*steerMax*(1.-.98*smooth(std::abs(s.circle)*2.)*(1.-circle));
     const double freeSteer=clamp(.54*in.steer+.48*in.side,-.56,.56);
-    const double handSteer=-palm.side*(vehicle==1?1.19:b.cvt?.725:.98);
+    const double handSteer=-palm.side*b.handSteer;
     const double unload=s.airborneFront?smooth((s.wheel[1].gap-.23)/.33)*stretch:0.;
     s.steer=chase(s.steer,mix(mix(roadSteer,freeSteer,weave),handSteer,unload),17+unload*16,dt);
     // Require a loaded front brake and a forward rider at walking speed.
@@ -303,9 +328,9 @@ void Ride::step(const Input& target) {
         const Vec tilt=-ahead+across*(.225*sign);
         palm.spine=(tilt-low*dot(tilt,low)).unit();
         Vec pad=seatHip(s,b);
-        pad.x=b.cvt?.105:vehicle==1?.31:.33;
+        pad.x=b.palmX;
         pad.y=sign*.085;
-        if(!b.cvt)pad.z-=vehicle==1?.085:.032;
+        pad.z-=b.palmDrop;
         const Vec desired=pad+palm.spine*.417-low*.181;
         Vec span=desired-gripLocal;
         const Vec upper=gripLocal+span.unit()*std::min(.669,span.len());
@@ -313,19 +338,20 @@ void Ride::step(const Input& target) {
         const Vec shoulder=palm.chest+low*.181;
         Vec glove=shoulder+(across*(.005*sign)-up*.99-ahead*(b.cvt?.115:.055)).unit()*(b.cvt?.664:.673);
         Vec patch=f.at(glove)-Z*.079;
-        const double depth=road(patch.x,patch.y)-patch.z;
+        const Surface handHit=surfaceAt(patch.x,patch.y,patch.z);
+        const double depth=handHit.z-patch.z;
         if(depth>0){
             patch.z+=depth;
             glove+=up*depth;
             if(palm.reach>.956 && s.wheel[0].contact()){
                 const Vec v=velocity(patch);
-                const Vec tangent=Vec{v.x,v.y,0};
+                const Vec tangent=v-handHit.normal*dot(v,handHit.normal);
                 palm.slip=tangent.len();
-                palm.load=smooth((palm.reach-.956)/.044)*clamp(620.*depth-8.*v.z,0.,65.);
+                palm.load=smooth((palm.reach-.956)/.044)*clamp(620.*depth*handHit.normal.z-8.*dot(v,handHit.normal),0.,65.);
                 if(palm.load>1.){
                     if(s.elapsed-palm.last>.18)palm.seconds=palm.distance=0.;
                     palm.seconds+=dt;palm.distance+=palm.slip*dt;palm.last=s.elapsed;
-                    apply(patch,Z*palm.load-tangent*(.43*palm.load/std::max(.23,palm.slip)));
+                    apply(patch,handHit.normal*palm.load-tangent*(.43*palm.load/std::max(.23,palm.slip)));
                 }
             }
         }
@@ -341,15 +367,16 @@ void Ride::step(const Input& target) {
         const double sign=std::copysign(1.,s.dab);
         const auto hip=f.at(seatHip(s,b)+Y*(.112*sign));
         auto targetBoot=hip+cross(Z,flat)*(.155*sign)-flat*.072;
-        targetBoot.z=road(targetBoot.x,targetBoot.y)+.087;
+        const Surface footHit=surfaceAt(targetBoot.x,targetBoot.y,targetBoot.z);
+        targetBoot.z=footHit.z+.087;
         const double range=(targetBoot-hip).len();
         s.boot=hip+(targetBoot-hip).unit()*std::min(.814,range);
         if(range<.814 && extend>.88 && s.dab*s.circle>.9 && s.wheel[0].contact()){
             const Vec contact=s.boot-Z*.087;
             const Vec footV=velocity(contact);
-            const Vec slide{footV.x,footV.y,0.};
+            const Vec slide=footV-footHit.normal*dot(footV,footHit.normal);
             s.footLoad=std::min(145.,(.814-range)*1450.)*smooth((std::abs(s.dab)-.90)/.095);
-            apply(contact,(Z-slide*(.29/std::max(.4,slide.len())))*s.footLoad);
+            apply(contact,(footHit.normal-slide*(.29/std::max(.4,slide.len())))*s.footLoad);
         }
     }
     Vec frontPatch;
@@ -359,24 +386,31 @@ void Ride::step(const Input& target) {
         Wheel& w=s.wheel[i];
         double R=i?b.frontR:b.rearR;
         Vec axle=i ? f.dir(Rot::axis(Z,s.steer)*Y) : f.y;
-        Vec forward=cross(axle,Z).unit(), lateral=cross(Z,forward);
-        Vec down=(axle*axle.z-Z).unit()*(R-.05)-Z*.05;
-        Vec top=f.at(hub(b,i,0))+down;
+        const Vec centerWorld=f.at(hub(b,i,0));
+        // Query at the original footprint, then project onto the local tangent plane.
+        const Vec sample=centerWorld+((axle*axle.z-Z).unit()*(R-.05)-Z*.05);
+        const Surface hit=surfaceAt(sample.x,sample.y,sample.z);
+        const Vec normal=hit.normal;
+        const double camber=dot(axle,normal);
+        Vec forward=cross(axle,normal).unit(), lateral=cross(normal,forward);
+        Vec down=(axle*camber-normal).unit()*(R-.05)-normal*.05;
+        Vec top=centerWorld+down;
         Vec travel=f.dir(hub(b,i,1)-hub(b,i,0));
-        double depth=road(top.x,top.y)-top.z;
+        const double travelNormal=dot(travel,normal);
+        double depth=dot(Vec{sample.x,sample.y,hit.z}-top,normal);
         // A radial tyre spring in series with the suspension. Solve the
         // massless hub's spring/damper equilibrium implicitly, including droop.
         double kt=178000, c=b.damping[i]/dt;
         double freeC=c*w.compression/(c+b.spring[i]);
-        double newC=(kt*depth*travel.z+c*w.compression)/(kt*travel.z*travel.z+c+b.spring[i]);
-        if(depth<=freeC*travel.z) newC=freeC;
+        double newC=(kt*depth*travelNormal+c*w.compression)/(kt*travelNormal*travelNormal+c+b.spring[i]);
+        if(depth<=freeC*travelNormal) newC=freeC;
         newC=clamp(newC,0,b.travel[i]);
         double rate=(newC-w.compression)/dt;
         bump+=std::abs(rate);
         w.compression=newC;
         Vec p=top+travel*newC;
         if(i)frontPatch=p;
-        w.gap=newC*travel.z-depth;
+        w.gap=newC*travelNormal-depth;
         w.load=std::max(0.,-w.gap*kt);
         Vec v=velocity(p)+travel*rate;
         double vx=dot(v,forward), vy=dot(v,lateral);
@@ -417,7 +451,7 @@ void Ride::step(const Input& target) {
             // Static brake reaction while the rotor is held, limited by brake torque and tyre grip.
             const bool held=i && (!b.cvt || s.burnout) && brake>.65 && std::abs(vx)<1.5 && freeSpin==0;
             if(held)fx=clamp(-vx*m/(dt*2.8),-brake*b.brake[i]/R,brake*b.brake[i]/R);
-            double fy=-Ky*(vy-.043*vx*axle.z)/(1+Ky*dt*(1/m+.014));
+            double fy=-Ky*(vy-.043*vx*camber)/(1+Ky*dt*(1/m+.014));
             // Friction ellipse in the wheel plane. Round the knee, then
             // progressively lose grip at large combined slip.
             const double demand=std::hypot(fx,fy/tune::lateralGrip)/grip;
@@ -431,7 +465,7 @@ void Ride::step(const Input& target) {
             const double dragForce=grip*(1.-tune::slideLoss)/std::max(.1,patchSpeed);
             fx=mix(fx,-vx*dragForce,locked);
             fy=mix(fy,-vy*dragForce,locked);
-            apply(p,forward*fx+lateral*fy+Z*w.load);
+            apply(p,forward*fx+lateral*fy+normal*w.load);
             if(!held)freeSpin-=dt*fx*R/I;
         }
         w.spin=freeSpin;
@@ -477,20 +511,23 @@ void Ride::step(const Input& target) {
     bar.load=bar.slip=0;
     Vec weighted{};
     for(double side:{-1.,1.}){
-        if(!rail && vehicle!=1)continue;
+        if(!rail && !b.wearsFender)continue;
         Vec p=rail?f.at(barEnd(b,side))-Z*barRadius:f.at({-.253+.054*wear+.018*s.flex,.044*side,1.068+.042*s.flex});
-        const double depth=road(p.x,p.y)-p.z;
+        const Surface groundHit=surfaceAt(p.x,p.y,p.z);
+        const Vec up=groundHit.normal;
+        double depth=(groundHit.z-p.z)*up.z;
         if(depth<=0)continue;
         Vec v=velocity(p);
-        const double load=std::max(0.,rail?depth*193000.-v.z*2200.:depth*54000.-v.z*1040.);
+        const double vn=dot(v,up);
+        const double load=std::max(0.,rail?depth*193000.-vn*2200.:depth*54000.-vn*1040.);
         if(load<=0)continue;
-        const Vec tang{v.x,v.y,0};
+        const Vec tang=v-up*dot(v,up);
         const double slip=tang.len();
-        apply(p,Z*load-tang*(.32*load/std::max(.23,slip)));
+        apply(p,up*load-tang*(.32*load/std::max(.23,slip)));
         weighted+=p*load;
         bar.load+=load;
         bar.slip+=slip*load;
-        bar.impact=std::max(bar.impact,-v.z);
+        bar.impact=std::max(bar.impact,-vn);
     }
     bar.touching=bar.load>1;
     s.flex=chase(s.flex,rail?0.:sat(bar.load/1350.),bar.touching?46.:13.,dt);
@@ -506,14 +543,14 @@ void Ride::step(const Input& target) {
     if(bar.touching){
         bar.slip/=bar.load;
         bar.point=weighted/bar.load;
-        bar.point.z=road(bar.point.x,bar.point.y);
+        bar.point.z=surfaceAt(bar.point.x,bar.point.y,bar.point.z).z;
         if(!s.crashed){
             if(s.elapsed-bar.last>.085)++bar.touches;
             bar.last=s.elapsed;
             bar.seconds+=dt;
             bar.distance+=dt*bar.slip;
             // Friction work controls emission, including very short sub-frame hits.
-            if(!rail && vehicle==1)wear=sat(wear+bar.load*bar.slip*dt/48000.);
+            if(!rail && b.wearsFender)wear=sat(wear+bar.load*bar.slip*dt/48000.);
             if(rail && bar.slip>1.){
                 bar.heat+=.32*bar.load*bar.slip*dt;
                 for(int burst=0;burst<6 && bar.heat>=4;burst++){
@@ -533,15 +570,17 @@ void Ride::step(const Input& target) {
     // Crash detection depends on physical contact, never on a pitch limit.
     auto probe=[&](Vec local,double radius) {
         Vec p=f.at(local)-Z*radius;
-        double d=road(p.x,p.y)-p.z;
+        const Surface hit=surfaceAt(p.x,p.y,p.z);
+        const Vec up=hit.normal;
+        double d=(hit.z-p.z)*up.z;
         if(d<=0) return;
         s.crashed=true;
         Vec v=velocity(p);
-        double n=std::max(0.,d*88000-v.z*1900);
-        Vec tang{v.x,v.y,0};
-        apply(p,Z*n-tang*(.58*n/std::max(.45,tang.len())));
+        double n=std::max(0.,d*88000-dot(v,up)*1900);
+        Vec tang=v-up*dot(v,up);
+        apply(p,up*n-tang*(.58*n/std::max(.45,tang.len())));
     };
-    if(!rail && vehicle==1)probe({-.109,0,.968},.028);
+    if(!rail && b.wearsFender)probe({-.109,0,.968},.028);
     else probe({b.cvt?-.216:-.214,0,b.cvt?.687:.958},.028);
     probe({b.cgX,0,.26},.075);
     if(!s.detached())probe(s.rider+Z*.38,.148);
@@ -582,7 +621,7 @@ void Ride::step(const Input& target) {
         // Leave pitch acceleration to the solver, including gravity and brake torque.
         const double bank=std::asin(clamp(-f.y.z,-1,1));
         const double v=std::max(0.,dot(s.velocity,ahead));
-        const double weaveBank=(b.cvt?.426:b.gears==6?.415:.445)*s.weave*weave;
+        const double weaveBank=b.weaveBank*s.weave*weave;
         // Preserve roll authority for corrections during fast reversals.
         const double reserve=1.-.10*smooth((v-12.)/12.);
         const double targetBank=(.58*s.circle*circle+weaveBank*reserve)*smooth(v/3.);
@@ -611,7 +650,7 @@ void Ride::step(const Input& target) {
     }
     const bool tipping=s.noseTime>0 && s.wheel[0].gap>.15 && f.x.z<0 &&
         dot(s.pos-frontPatch,flat)>0 && dot(s.omega,f.y)>0;
-    if(s.detached())integrateFall(a,dt);
+    if(s.detached())integrateFall(*this,a,dt);
     else if(!s.crashed && (tipping || (s.elapsed-bar.last<.65 && (assist!=Assist::Training || in.forward>-.55) && in.forward<.35))){
         // Estimate rearward sliding under the load along the saddle. The
         // contact force and available grip matter, not a prescribed angle.

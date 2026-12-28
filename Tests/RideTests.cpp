@@ -5,7 +5,49 @@ using namespace rl;
 void check(bool pass,const char* why) {
     if(!pass) { std::fprintf(stderr,"FAIL: %s\n",why); std::exit(1); }
 }
+static void checkSurfaces(){
+    for(int id:{0,1,2}){
+        Ride original, custom;
+        custom.wear=.75;
+        custom.surface=[](void*,double x,double y,double){return Surface{road(x,y),Z};};
+        custom.reset(id);
+        original.reset(id);
+        check(custom.wear==0,"reset clears fender wear");
+        Input drive; drive.throttle=.6;
+        original.advance(2,drive);
+        custom.advance(2,drive);
+        check((original.s.pos-custom.s.pos).norm2()==0 &&
+              (original.s.velocity-custom.s.velocity).norm2()==0,"fallback matches road callback");
+
+        double grade=.10;
+        custom.surfaceContext=&grade;
+        custom.surface=[](void* context,double x,double,double hint){
+            check(std::isfinite(hint),"finite surface hint");
+            double slope=*static_cast<double*>(context);
+            double run=x-startX-2;
+            return Surface{2+std::max(0.,run)*slope,run>0?Vec{-slope,0,1}.unit():Z};
+        };
+        custom.reset(id);
+        check(custom.s.pos.z>2,"spawn on elevated surface");
+        custom.advance(4,drive);
+        const State& s=custom.s;
+        printf("ramp %d x %.3f z %.3f pitch %.3f loads %.1f %.1f crash %d\n",id,s.pos.x-startX,s.pos.z,s.pitch,s.wheel[0].load,s.wheel[1].load,s.crashed);
+        check(!s.crashed && s.pos.x>startX+4 && s.pos.z>3,"ride onto ramp");
+        check(s.wheel[0].contact() && s.wheel[1].contact() &&
+              std::abs(s.pitch-std::atan(grade))<.05,"both wheels follow ramp");
+
+        custom.assist=Assist::Simulation;
+        custom.surface=[](void*,double x,double,double){
+            return Surface{.1*(x-startX),Vec{-.1,0,1}.unit()};
+        };
+        custom.reset(id);
+        Input coast; coast.clutch=true;
+        custom.advance(Ride::dt,coast);
+        check(custom.s.velocity.x<0,"normal reaction points downhill");
+    }
+}
 int main(int argc,char**) {
+    checkSurfaces();
     for(int id:{0,1,2})for(int fps:{30,60,144}){
         Ride r;r.reset(id);
         Input u;u.front=u.throttle=u.forward=1;

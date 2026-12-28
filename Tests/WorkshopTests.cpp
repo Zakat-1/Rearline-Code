@@ -88,9 +88,9 @@ for(int id=0;id<3;++id){
     };
     shift(sign);
     int foot=sign==1?0:1;
-    auto anchor=id==0?Vec{-.115,.244*sign,.702}:Vec{-.271,.057*sign,1.103+(id==2?.065:0.)};
+    auto anchor=id==0?Vec{-.115,.244*sign,.702}:Vec{-.271,.057*sign,1.103};
     assert(!r.s.crashed && (r.s.posture.foot[foot]-anchor).len()<.002);
-    if(id==2)anchor.z-=.065;
+    assert((g.bones.ankle[foot]-r.s.posture.foot[foot]).len()<.002);
     assert((g.bones.ankle[foot]-anchor).len()<.002);
     assert(sign*g.bones.ankle[1-foot].y>.33 && g.bones.ankle[1-foot].z<anchor.z-.1);
     shift(-sign);

@@ -50,7 +50,7 @@ static void makeWheel(Draw& d,const Spec& b,int front) {
     }
     d.use(steel,Mirror).tube(-Y*.091,Y*.091,.012);
 }
-static Vec grip(const Spec& b,double side) { return {b.base-.283,side*.302,b.cvt?1.141:1.215}; }
+
 static void controls(Draw& d,Draw& fork,const Spec& b) {
     Vec base=pivot(b),bar=base+Vec{-.021,0,.108};
     Vec h=hub(b,1,0);
@@ -66,7 +66,7 @@ static void controls(Draw& d,Draw& fork,const Spec& b) {
             d.use(0xf0c27b,Paint).box(bar+Vec{face*.026,face*((3-g)*.024+(2-col)*.0039+(row-3)*.00057),.038+(3-row)*.0036},
                 {.002,.0042,.0038});
     for(double side:{-1.,1.}){
-        Vec y=Y*side,hand=grip(b,side);
+        Vec y=Y*side,hand=handleGrip(b,side);
         d.use(black,Steel).path({bar+y*.088,bar+y*.165+Z*.054,hand},.014);
         d.tube(bar+y*.094,bar+y*.094+Z*.04,.008);
         d.use(color,Rubber).tube(hand-y*.063,hand+y*.065,.017,.018,20);
@@ -177,7 +177,7 @@ void Scene::buildBike(int id) {
     if(b.cvt)scooterBody(body);
     else if(model){if(rail){
         // Keep the wear rail and both support tubes on the same transform as the contact probes.
-        const double H=model==2?.868:.986;
+        const double H=b.railMountZ;
         for(double Side:{-1.,1.}){
             const auto End=barEnd(b,Side);
             body.use(ink,Steel).tube({.27,Side*.082,H},End,barRadius);
@@ -270,14 +270,9 @@ void Scene::pose(const Ride& ride,bool detailed,bool hideRider){
         root=frame[Rider]={s.fall.pos-q*s.rider,q*X,q*Y,q*Z};
     }
     Draw r{parts[Rider]};
-    Posture pose=s.posture;
-    if(model==2){
-        const Vec adjust={-.035,0,-.116};
-        pose.hip+=adjust;pose.shoulder+=adjust;
-        for(int i=0;i<2;++i){pose.foot[i].z-=.065;pose.knee[i].z-=.116;}
-    }
+    const Posture& pose=s.posture;
     auto targetGrip=[&](double Side){return handleGrip(b,Side);};
-    Vec delta=s.rider-pose.massShift-(model==2?Vec{.63,0,.949}:Vec{b.cvt?.41:.665,0,b.cvt?.927:1.065});
+    Vec delta=s.rider-pose.massShift-b.seatedMass;
     Vec hip=seatHip(s,b);
     Vec chest=pose.shoulder+delta*1.17;
     // Both feet stay fixed. Flex the knees and hinge forward when pulling,
@@ -488,7 +483,7 @@ Camera View::update(const Ride& ride,const Scene& scene,double dt) {
         arm=Rot::axis(Z,-swing)*arm;
     }
     if(mode==5) arm=right*3.36+forward*.42+Z*.32;
-    double rise=std::max(0.,s.posture.hip.z-(ride.bike().cvt?.892:1.007));
+    double rise=std::max(0.,s.posture.hip.z-ride.bike().seat.z);
     Vec aim=center+forward*(mode==5?0:1.13)+Z*(.21+rise*.42);
     if(mode==5) aim+=Z*(.05*sat(s.pitch)) -forward*(.20*sat(s.pitch));
     if(mode==0)aim-=forward*(1.16*smooth((std::abs(s.pitch)-.11)/.66));

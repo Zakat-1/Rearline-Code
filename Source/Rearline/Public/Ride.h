@@ -10,6 +10,7 @@ struct Posture {
     Vec hip,shoulder,foot[2],knee[2],massShift;
     double fixedKnee[2]{},released[2]{},rack=0,seatStand=0,circlePose=0,crossKnee=0;
 };
+struct Surface { double z; Vec normal; };
 struct Spec {
     const char* name;
     bool cvt;
@@ -17,7 +18,17 @@ struct Spec {
     double torque, peakRPM, redline, engineI, response, mu, area, maxSpeed;
     double spring[2], damping[2], travel[2], brake[2], inertia[2];
     double ratio[6];
-    int gears=1;
+    int gears;
+    // Chassis coordinates in metres. Paired anchors store the positive side.
+    Vec seat, deck, handleGrip, barEnd, seatedMass;
+    double footWidth, railMountZ;
+    Vec top, ankleTop, pegHip, pegShoulder;
+    Vec standPad, standHip, standShoulder, crossKnee;
+    double outriggerHeight, palmX, palmDrop;
+    Vec chassisInertia;
+    double startRPM, launchRPM, idleRPM, shiftSeconds, engineLoss;
+    double pullLoad, liftPitch, riseLoss, pullTravel, handSteer, weaveBank;
+    bool highRevCurve, delayedRelease, wearsFender;
 };
 const Spec& spec(int index);
 struct Input {
@@ -44,7 +55,7 @@ struct BarContact {
     unsigned touches=0;
 };
 inline Vec barEnd(const Spec& b,double side){
-    return b.cvt ? Vec{-.402,side*.121,.761}:Vec{-.343,side*.103,1.008};
+    return {b.barEnd.x,side*b.barEnd.y,b.barEnd.z};
 }
 constexpr double barRadius=.0125;
 struct RiderFall {
@@ -83,9 +94,8 @@ struct State {
     double rpm() const { return engine*(30/pi); }
 };
 inline Vec seatHip(const State& s,const Spec& b){
-    const Vec seated=b.cvt?Vec{.41,0,.927}:b.gears==6?Vec{.63,0,.949}:Vec{.665,0,1.065};
-    const Vec delta=s.rider-s.posture.massShift-seated;
-    const Vec base=s.posture.hip+(b.gears==6?Vec{-.035,0,-.116}:Vec{});
+    const Vec delta=s.rider-s.posture.massShift-b.seatedMass;
+    const Vec base=s.posture.hip;
     return base+Vec{std::min(delta.x*.49,.045+(1-s.posture.rack)*.14)-.065*std::abs(s.dab),delta.y*.5+.108*s.dab,0};
 }
 class Ride {
@@ -98,6 +108,10 @@ public:
     int vehicle=0;
     Assist assist=Assist::Sport;
     bool rail=true;
+    // World metres, upward normal. The caller owns the context.
+    Surface (*surface)(void*, double x, double y, double hintZ) = nullptr;
+    void* surfaceContext = nullptr;
+    Surface surfaceAt(double x,double y,double hintZ) const;
     double wear=0;
     double sensitivity=1;
     State s;
@@ -114,6 +128,6 @@ inline Rot handleRot(const Spec& b,const State& s){
     return Rot::axis((pivot(b)-hub(b,1,0)).unit(),s.steer);
 }
 inline Vec handleGrip(const Spec& b,double side){
-    return b.cvt?Vec{b.base-.283,side*.302,1.141}:b.gears==6?Vec{1.008,side*.323,1.08}:Vec{1.08,side*.336,1.268};
+    return {b.handleGrip.x,side*b.handleGrip.y,b.handleGrip.z};
 }
 }
