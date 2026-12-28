@@ -68,8 +68,13 @@ void Renderer::Impl::hud(const View& view,const Ride& ride,const Overlay& ui){
         rect(60+float(sat(s.balance/(pi/2))*260),h-105,3,11,accent);
         text(60,h-84,L"Газ  "+num(s.input.throttle*100)+L"%",16);
         text(166,h-84,L"Тормоз  "+num(100*std::max(s.input.rear,s.input.front))+L"%",16);
-        const wchar_t* stances[]={L"Сидя",L"На подножках",L"На сиденье",L"Одно колено",L"Два колена",L"На корточках",L"Перепрыжки",L"Круг на упоре",L"Боком"};
-        text(42,91,std::wstring(L"Поза    ")+stances[unsigned(s.input.stance)],16);
+        static constexpr const wchar_t* stances[]={
+            L"Сидя",L"На подножках",L"На сиденье",L"Одно колено",L"Два колена",L"На корточках",
+            L"Перепрыжки",L"Круг на упоре",L"Боком",L"Стопа на бугеле",L"Сиденье и бугель",L"Колено поперёк седла"
+        };
+        static_assert(std::size(stances)==unsigned(rl::Stance::Count));
+        const auto index=std::min(unsigned(s.input.stance),unsigned(std::size(stances)-1));
+        text(42,91,std::wstring(L"Поза    ")+stances[index],16);
         if(s.posture.released[0]>.5 || s.posture.released[1]>.5)
             text(42,114,s.posture.released[0]>.5?(s.posture.released[1]>.5?L"Без рук":L"Без левой руки"):L"Без правой руки",16,accent);
         if(s.airborneFront || s.previous.time>.01){

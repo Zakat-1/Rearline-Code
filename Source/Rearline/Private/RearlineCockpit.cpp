@@ -11,6 +11,7 @@
 #include "Engine/StaticMesh.h"
 #include "GameFramework/GameUserSettings.h"
 #include "Engine/Canvas.h"
+#include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "InputCoreTypes.h"
@@ -20,6 +21,44 @@
 const TCHAR* FinishNames[]={TEXT("Пластик"),TEXT("Рама"),TEXT("Диски"),TEXT("Ступицы"),TEXT("Руль"),TEXT("Бугель"),TEXT("Подножки"),TEXT("Сиденье"),TEXT("Крылья"),TEXT("Защита"),TEXT("Вилка"),TEXT("Выхлоп"),TEXT("Акцент")};
 // Player-facing settings and pause state. Simulation steps never consume menu input.
 namespace {
+constexpr int32 RampSize=128;
+
+UTexture2D* MakeHudTexture(int32 Width,int32 Height,const FColor* Pixels){
+    auto* Texture=UTexture2D::CreateTransient(Width,Height,PF_B8G8R8A8,NAME_None,
+        TConstArrayView64<uint8>(reinterpret_cast<const uint8*>(Pixels),Width*Height*sizeof(FColor)));
+    Texture->NeverStream=true;
+    Texture->SRGB=true;
+    Texture->Filter=TF_Bilinear;
+    Texture->AddressX=TA_Clamp;
+    Texture->AddressY=TA_Clamp;
+    Texture->UpdateResource();
+    return Texture;
+}
+
+template<typename Sample>
+UTexture2D* MakeHudRamp(bool Vertical,Sample ColorAt){
+    FColor Pixels[RampSize];
+    for(int32 I=0;I<RampSize;++I)Pixels[I]=ColorAt(float(I)/(RampSize-1));
+    return MakeHudTexture(Vertical?1:RampSize,Vertical?RampSize:1,Pixels);
+}
+
+void UpdatePaintSquare(TObjectPtr<UTexture2D>& Texture,float Hue){
+    TArray<FColor> Pixels;
+    Pixels.Reserve(RampSize*RampSize);
+    for(int32 Y=0;Y<RampSize;++Y)
+        for(int32 X=0;X<RampSize;++X)
+            Pixels.Add(MixPaint(Hue,float(X)/(RampSize-1),1.f-float(Y)/(RampSize-1)));
+    if(!Texture){
+        Texture=MakeHudTexture(RampSize,RampSize,Pixels.GetData());
+        return;
+    }
+    // Keep the upload alive until the render thread has consumed it.
+    static const FUpdateTextureRegion2D Region(0,0,0,0,RampSize,RampSize);
+    auto* Data=reinterpret_cast<uint8*>(Pixels.GetData());
+    Texture->UpdateTextureRegions(0,1,&Region,RampSize*sizeof(FColor),sizeof(FColor),Data,
+        [Upload=MoveTemp(Pixels)](uint8*,const FUpdateTextureRegion2D*){});
+}
+
 struct FInstrumentText : public FCanvasTextItem {
     using FCanvasTextItem::FCanvasTextItem;
     using FCanvasTextItem::GetTextSize;
@@ -506,13 +545,17 @@ void ARearlineHUD::DrawHUD(){
         if(C.R>.05f)Item.EnableShadow(FLinearColor(0,0,0,.78f),FVector2D(1,1)*K);
         Canvas->DrawItem(Item);
     };
+    auto DrawTile=[&](UTexture2D* Texture,float X,float Y,float Width,float Height,FLinearColor Tint,bool Flip=false){
+        FCanvasTileItem Item(FVector2D(X*K,Y*K),Texture->GetResource(),FVector2D(Width*K,Height*K),
+            FVector2D(0,Flip?1:0),FVector2D(1,Flip?0:1),Tint);
+        Item.BlendMode=SE_BLEND_Translucent;
+        Canvas->DrawItem(Item);
+    };
     auto Fade=[&](float Y,float Depth,bool Bottom){
-        for(int I=0;I<64;++I){
-            float T=I/64.f;float A=Bottom?T:1-T;
-            int Start=FMath::RoundToInt((Y+Depth*T)*K);
-            int End=FMath::RoundToInt((Y+Depth*(I+1)/64.f)*K);
-            DrawRect(FLinearColor(.002,.005,.009,.74f*A*A),0,Start,Canvas->SizeX,End-Start);
-        }
+        if(!FadeMask)FadeMask=MakeHudRamp(true,[](float T){
+            return FColor(255,255,255,FMath::RoundToInt(255*T*T));
+        });
+        DrawTile(FadeMask,0,Y,W,Depth,FLinearColor(.002,.005,.009,.74f),!Bottom);
     };
     auto Brand=[&](float X,float Y){
         for(int I=0;I<3;++I)Line(X+I*8,Y+16,X+8+I*8,Y,FLinearColor(.06,.42+.22*I,1),5);
@@ -571,11 +614,13 @@ void ARearlineHUD::DrawHUD(){
                     Line(X+10,Y+15,X+16,Y+21,Snow,2);Line(X+16,Y+21,X+27,Y+9,Snow,2);
                 }
             }
-            for(int I=0;I<88;I++){
-                for(int J=0;J<21;J++)
-                    Box(28+I*4,406+J*4,4.2,4.2,FLinearColor::FromSRGBColor(MixPaint(Shop.Hue,I/87.f,1-J/20.f)));
-                Box(28+I*4,501,4.2,17,FLinearColor::FromSRGBColor(MixPaint(359.f*I/87,1,1)));
+            if(!PaintHue)PaintHue=MakeHudRamp(false,[](float T){return MixPaint(359.99f*T,1,1);});
+            if(!PaintSV || CachedPaintHue!=Shop.Hue){
+                UpdatePaintSquare(PaintSV,Shop.Hue);
+                CachedPaintHue=Shop.Hue;
             }
+            DrawTile(PaintSV,28,406,352,84,FLinearColor::White);
+            DrawTile(PaintHue,28,501,352,17,FLinearColor::White);
             float X=28+Shop.Sat*351,Y=488-Shop.Light*82;
             Box(X-6,Y-6,13,13,Snow);Box(X-4,Y-4,9,9,Ink);Box(X-3,Y-3,7,7,FLinearColor::FromSRGBColor(MixPaint(Shop.Hue,Shop.Sat,Shop.Light)));
             Box(26+351*Shop.Hue/360,498,5,23,Snow);
@@ -596,11 +641,10 @@ void ARearlineHUD::DrawHUD(){
     }
     if(B->Page!=P::Ride){
         Box(0,0,W,H,FLinearColor(.004,.012,.025,B->Page==P::Garage?.095f:.28f));
-        for(int I=0;I<160;++I){
-            float X=I*5;
-            int Start=FMath::RoundToInt(X*K);
-            DrawRect(FLinearColor(.004,.009,.018,.96f*(1.f-FMath::SmoothStep(340.f,800.f,X))),Start,0,FMath::RoundToInt((X+5)*K)-Start,Canvas->SizeY);
-        }
+        if(!MenuMask)MenuMask=MakeHudRamp(false,[](float T){
+            return FColor(255,255,255,FMath::RoundToInt(255*(1.f-FMath::SmoothStep(340.f,800.f,T*800))));
+        });
+        DrawTile(MenuMask,0,0,800,H,FLinearColor(.004,.009,.018,.96f));
         Fade(H-144,144,true);
         Brand(62,41);
         const TCHAR* Headings[]={TEXT(""),TEXT("Пауза"),TEXT("Гараж"),TEXT("Графика"),TEXT("Управление"),TEXT("Звук"),TEXT("Выйти из игры?"),TEXT("Клавиши"),TEXT("Параметры"),TEXT("Детали графики"),TEXT("Мастерская")};

@@ -50,11 +50,12 @@ void URearlineVfxComponent::SetupTrack()
         // Keep the visible surface in the same world frame as the simulated wheel contacts.
         // The procedural lot uses UV0 for surface properties. Concrete needs metric UVs.
         FProcMeshSection Ground;
-        constexpr int32 HalfX=420, HalfY=95;
-        constexpr int32 Columns=HalfX*2+1;
-        Ground.ProcVertexBuffer.Reserve(Columns*(HalfY*2+1));
-        Ground.ProcIndexBuffer.Reserve(HalfX*HalfY*24);
-        for(int32 Y=-HalfY;Y<=HalfY;++Y)for(int32 X=-HalfX;X<=HalfX;++X){
+        constexpr int32 HalfX=420, HalfY=95, Step=5;
+        static_assert(HalfX%Step==0 && HalfY%Step==0);
+        constexpr int32 Columns=HalfX*2/Step+1, Rows=HalfY*2/Step+1;
+        Ground.ProcVertexBuffer.Reserve(Columns*Rows);
+        Ground.ProcIndexBuffer.Reserve((Columns-1)*(Rows-1)*6);
+        for(int32 Y=-HalfY;Y<=HalfY;Y+=Step)for(int32 X=-HalfX;X<=HalfX;X+=Step){
             int32 I=Ground.ProcVertexBuffer.Num();
             FProcMeshVertex& P=Ground.ProcVertexBuffer.AddDefaulted_GetRef();
             P.Position=FVector(100.*X,100.*Y,rl::road(X,Y)*100.);

@@ -153,6 +153,16 @@ class REARLINE_API ARearlineHUD : public AHUD
     GENERATED_BODY()
 public:
     virtual void DrawHUD() override;
+private:
+    UPROPERTY(Transient)
+    TObjectPtr<UTexture2D> PaintSV;
+    UPROPERTY(Transient)
+    TObjectPtr<UTexture2D> PaintHue;
+    UPROPERTY(Transient)
+    TObjectPtr<UTexture2D> FadeMask;
+    UPROPERTY(Transient)
+    TObjectPtr<UTexture2D> MenuMask;
+    float CachedPaintHue=-1.f;
 };
 
 UCLASS()

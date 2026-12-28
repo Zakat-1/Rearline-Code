@@ -22,7 +22,7 @@ struct App {
     int mouseX=0,mouseY=0;
     WORD buttons=0;
     Stance stance=Stance::Seat;
-    Attempt records[2][3]{};
+    Attempt records[3][3]{};
     HWND window=nullptr;
     std::wstring ini;
 
