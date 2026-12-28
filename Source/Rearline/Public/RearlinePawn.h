@@ -117,6 +117,13 @@ private:
     void SetupGear();
     void UpdateGear();
     void ApplyWalkerAnimation();
+    // Chassis-space axes for the rigid gear and the two weighted rider meshes.
+    struct FWalkerPose {
+        double Weight=0;
+        rl::Vec Lateral[14];
+        rl::Rot Grip[2],HandDelta[2],ToeDelta[2],Pelvis,Spine,Chest;
+    } WalkerPose;
+    bool bWalkerPosePending=false;
     bool bDetailedScooter = false;
     TArray<FVector> UpdatePositions;
     TArray<FVector> UpdateNormals;

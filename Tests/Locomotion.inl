@@ -40,8 +40,30 @@ void testLocomotion(int id){
                 // Check the crossing leg in chassis space on both sides, in both directions.
                 const auto& b=g.bones;
                 const int j=w.side<0?1:0;
+                for(int arm:{0,1}){
+                    const Vec thigh=b.knee[arm]-b.thigh[arm];
+                    const double t=sat(dot(b.wrist[arm]-b.thigh[arm],thigh)/thigh.norm2());
+                    // Above .88 the animation blueprint takes over the relaxed arm.
+                    const double gap=(b.wrist[arm]-b.thigh[arm]-thigh*t).len();
+                    assert(gap>(w.blend<=.88?.095:.085));
+                }
                 constexpr double tail[]={.83,1.07,.97};
-                if(w.blend>.23 && w.blend<.87){
+                if(id==0){
+                    // The scooter boot must cross through the footwell below
+                    // the saddle, clear of the seat nose and front fairing.
+                    if(std::abs(b.ankle[j].y)<.12 && w.blend>.32){
+                        assert(b.ankle[j].z<.61);
+                        for(double x:{-.07,.17}){
+                            const Vec sole=b.ankle[j]+b.shoe[j]*Vec{x,0,-.085};
+                            assert(sole.x>.52 && sole.x<.86 && sole.z>.345);
+                        }
+                    }
+                    assert((b.ankle[0]-b.ankle[1]).len()>.13);
+                    if(w.blend>.38 && w.blend<.84){
+                        assert(std::abs(b.ankle[1-j].y)>.62);
+                        assert(std::abs(r.s.frame().at(b.ankle[1-j]).z-w.foot[1-j].point.z)<.002);
+                    }
+                }else if(w.blend>.23 && w.blend<.87){
                     for(int i=0;i<=10;++i){
                         const Vec p=lerp(b.knee[j],b.ankle[j],i*.1);
                         if(std::abs(p.y)<.22)assert(p.z>tail[id]+.06);

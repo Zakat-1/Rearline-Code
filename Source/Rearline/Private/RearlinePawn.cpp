@@ -89,6 +89,8 @@ void ARearlinePawn::BeginPlay()
     // The animation blueprint drives the rider's joints. Its preview mesh is never a skin.
     WalkerMesh->SetHiddenInGame(true);
     WalkerMesh->SetVisibility(false);
+    WalkerMesh->RegisterOnBoneTransformsFinalizedDelegate(
+        FOnBoneTransformsFinalizedMultiCast::FDelegate::CreateUObject(this,&ARearlinePawn::ApplyWalkerAnimation));
     // Both track instances and contact effects use absolute simulation coordinates.
     SetActorTransform(FTransform::Identity);
     Simulation.assist = rl::Assist::Sport;
@@ -331,6 +333,8 @@ void ARearlinePawn::Pose(float DeltaSeconds)
                 CameraState.eye=rl::lerp(CameraState.target,CameraState.eye,FMath::Max(.05f,Hit.Time-.015f));
         }
     }
+    bWalkerPosePending=false;
+    WalkerPose.Weight=0;
     WalkerMesh->VisibilityBasedAnimTickOption = Walker.active()
         ? EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones
         : EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
@@ -342,13 +346,14 @@ void ARearlinePawn::Pose(float DeltaSeconds)
         if (auto* Anim = Cast<URearlineWalkerAnimInstance>(WalkerMesh->GetAnimInstance()))
         {
             Anim->SyncFromWalk(Walker, DeltaSeconds);
-            ApplyWalkerAnimation();
+            // The component ticks after this actor. Skin once, after parallel evaluation.
+            bWalkerPosePending=Walker.blend>.88 && WalkerMesh->IsComponentTickEnabled() && !View.inspect;
         }
     }
     if(LoadedRider){
         for(auto& Piece:Gear)Piece->SetVisibility(false);
-        if(!View.inspect)PoseRider();
-    }else if(Geometry.authoredRider)UpdateGear();
+        if(!View.inspect && !bWalkerPosePending)PoseRider();
+    }else if(Geometry.authoredRider && !bWalkerPosePending)UpdateGear();
     Workshop->FlexTail();
     Vfx->UpdateScrape();
     Vfx->UpdateSmoke();

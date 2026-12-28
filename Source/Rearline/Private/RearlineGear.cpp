@@ -3,57 +3,139 @@
 #include "ProceduralMeshComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 
+#include "Engine/SkeletalMesh.h"
+
+namespace {
+rl::Rot BlendRotation(rl::Rot A,rl::Rot B,double Alpha)
+{
+    if(A.w*B.w+rl::dot(A.v,B.v)<0)B={-B.w,-B.v};
+    return rl::Rot{rl::mix(A.w,B.w,Alpha),rl::lerp(A.v,B.v,Alpha)}.unit();
+}
+}
+
 void ARearlinePawn::ApplyWalkerAnimation()
 {
-    // Walk owns the saddle transition, crouch and ground contacts. Transfer the
-    // evaluated animation's limb directions without copying Manny's proportions.
-    const double Weight=rl::smooth((Walker.blend-.88)/.12)*(1.-Walker.crouchBlend);
-    if(Weight<=0.)return;
-    static const FName Joints[2][6]={
-        {TEXT("upperarm_l"),TEXT("lowerarm_l"),TEXT("hand_l"),TEXT("thigh_l"),TEXT("calf_l"),TEXT("foot_l")},
-        {TEXT("upperarm_r"),TEXT("lowerarm_r"),TEXT("hand_r"),TEXT("thigh_r"),TEXT("calf_r"),TEXT("foot_r")}
+    using namespace rl;
+    if(!bWalkerPosePending)return;
+    bWalkerPosePending=false;
+    auto Render=[this](){
+        if(LoadedRider)PoseRider();
+        else if(Geometry.authoredRider)UpdateGear();
     };
-    const auto& PoseTransforms=WalkerMesh->GetComponentSpaceTransforms();
-    const auto& Root=Geometry.frame[rl::Rider];
-    auto& Body=Geometry.bones;
-    auto Animated=Body;
-    for(int Side=0;Side<2;++Side){
-        rl::Vec Joint[6];
-        for(int I=0;I<6;++I){
-            const int32 Index=WalkerMesh->GetBoneIndex(Joints[Side][I]);
-            if(!PoseTransforms.IsValidIndex(Index))return;
-            const FVector Offset=WalkerMesh->GetComponentTransform().TransformVectorNoScale(
-                PoseTransforms[Index].GetTranslation());
-            const rl::Vec World{Offset.X,Offset.Y,Offset.Z};
-            Joint[I]={rl::dot(World,Root.x),rl::dot(World,Root.y),rl::dot(World,Root.z)};
+    // Read one finalized component-space pose. Removing the reference orientation
+    // also removes Manny's mirrored bone axes and the mesh's -90 degree yaw.
+    enum { Hip,MidSpine,Thorax,Neck,Head,Left,Right=Left+7,Count=Right+7 };
+    static const FName Names[Count]={
+        TEXT("pelvis"),TEXT("spine_03"),TEXT("spine_05"),TEXT("neck_01"),TEXT("head"),
+        TEXT("upperarm_l"),TEXT("lowerarm_l"),TEXT("hand_l"),TEXT("thigh_l"),TEXT("calf_l"),TEXT("foot_l"),TEXT("ball_l"),
+        TEXT("upperarm_r"),TEXT("lowerarm_r"),TEXT("hand_r"),TEXT("thigh_r"),TEXT("calf_r"),TEXT("foot_r"),TEXT("ball_r")
+    };
+    const auto& Transforms=WalkerMesh->GetComponentSpaceTransforms();
+    const auto& Ref=WalkerMesh->GetSkeletalMeshAsset()->GetRefSkeleton();
+    const auto& Bind=Ref.GetRefBonePose();
+    const Rot Inv=Simulation.s.rotation.inverse();
+    const Rot Facing=Inv*Rot::axis(Z,Walker.facingYaw);
+    auto Quat=[](FQuat Q){return Rot{Q.W,{Q.X,Q.Y,Q.Z}};};
+    const Rot MeshAxes=Inv*Quat(WalkerMesh->GetComponentQuat());
+    auto Offset=[&](FVector V){return MeshAxes*Vec{V.X*.01,V.Y*.01,V.Z*.01};};
+    Vec P[Count],Rest[Count];
+    Rot Delta[Count];
+    for(int I=0;I<Count;++I){
+        const int Index=WalkerMesh->GetBoneIndex(Names[I]);
+        if(!Transforms.IsValidIndex(Index)||!Bind.IsValidIndex(Index)||Transforms[Index].ContainsNaN()){
+            Render();return;
         }
-        auto Limb=[&](rl::Vec Start,rl::Vec OldDirection,int I,double Length){
-            const auto Axis=rl::lerp(OldDirection.unit(),(Joint[I+1]-Joint[I]).unit(),Weight);
-            return Start+Axis.unit()*Length;
-        };
-        Animated.elbow[Side]=Limb(Body.shoulder[Side],Body.elbow[Side]-Body.shoulder[Side],0,.317);
-        Animated.wrist[Side]=Limb(Animated.elbow[Side],Body.wrist[Side]-Body.elbow[Side],1,.351);
-        Animated.knee[Side]=Limb(Body.thigh[Side],Body.knee[Side]-Body.thigh[Side],3,.410);
-        Animated.ankle[Side]=Limb(Animated.knee[Side],Body.ankle[Side]-Body.knee[Side],4,.408);
+        FTransform Reference=Bind[Index];
+        for(int Parent=Ref.GetParentIndex(Index);Parent!=INDEX_NONE;Parent=Ref.GetParentIndex(Parent))
+            Reference*=Bind[Parent];
+        Rest[I]=Offset(Reference.GetTranslation());
+        P[I]=Offset(Transforms[Index].GetTranslation());
+        Delta[I]=(MeshAxes*Quat(Transforms[Index].GetRotation()*Reference.GetRotation().Inverse())*MeshAxes.inverse()).unit();
     }
-    // Align the supporting foot to the walk solver, preserving airborne height.
-    const auto Up=Simulation.s.rotation.inverse()*rl::Z;
-    auto Lowest=[&](const rl::Scene::Skeleton& S){
-        return FMath::Min(rl::dot(S.ankle[0],Up),rl::dot(S.ankle[1],Up));
-    };
-    const auto Shift=Up*((Lowest(Body)-Lowest(Animated))*Weight);
-    Animated.hip+=Shift;
-    Animated.chest+=Shift;
-    Animated.helmet+=Shift;
-    for(int Side=0;Side<2;++Side){
-        Animated.shoulder[Side]+=Shift;
-        Animated.elbow[Side]+=Shift;
-        Animated.wrist[Side]+=Shift;
-        Animated.thigh[Side]+=Shift;
-        Animated.knee[Side]+=Shift;
-        Animated.ankle[Side]+=Shift;
+    const double Weight=smooth((Walker.blend-.88)/.12);
+    auto& Rig=WalkerPose;
+    Rig.Weight=Weight;
+    const Vec Up=Facing*Z,Across=Facing*Y,Front=Facing*X;
+    auto& B=Geometry.bones;
+    auto Target=B;
+    // Keep the source pelvis sway, vertical bounce and root offsets. The movement
+    // solver supplies the world trajectory (including the ballistic jump) once.
+    const double Scale=.876/std::max(.5,dot(Rest[Hip],Up));
+    Vec Origin=Walker.pos;
+    Origin.z=Walker.groundZ+Walker.height+WalkerMeshZOffset*.01;
+    const Vec Base=Inv*(Origin-Simulation.s.frame().p);
+    const double Crouch=Walker.crouchBlend;
+    const Rot Lean=Rot::axis(Across,.32*Crouch);
+    Target.hip=Base+P[Hip]*Scale-Up*(.315*Crouch)-Front*(.065*Crouch);
+    const Vec SpineAxis=(P[Neck]-P[Hip]).unit();
+    Target.chest=Target.hip+Lean*SpineAxis*.415;
+    Target.headRotation=Delta[Head]*Facing;
+    Target.helmet=Target.chest+Lean*(P[Head]-P[Neck])*Scale+Target.headRotation*Vec{.035,0,.104};
+    Rig.Pelvis=Delta[Hip]*Facing;
+    Rig.Spine=Lean*Delta[MidSpine]*Facing;
+    Rig.Chest=Lean*Delta[Thorax]*Facing;
+    Rig.Lateral[0]=Rig.Chest*Y;
+    double GroundOffset=-10.;
+    for(int J=0;J<2;++J){
+        const int I=J?Right:Left,K=2+6*J;
+        const double Sign=J?1.:-1.;
+        auto Axis=[&](int N){return (P[I+N+1]-P[I+N]).unit();};
+        const Vec ShoulderCenter=(P[Left]+P[Right])*.5;
+        Target.shoulder[J]=Target.chest+Lean*((P[I]-ShoulderCenter).unit()*.187+
+            (ShoulderCenter-P[Neck])*Scale);
+        // Bring the hands forward for balance and clear the knees in a squat.
+        const Rot Arm=Rot::axis(Across,-.15*Crouch);
+        const Rot Forearm=Rot::axis(Across,-.87*Crouch);
+        Target.elbow[J]=Target.shoulder[J]+Arm*Axis(0)*.317;
+        const Vec RestArm=(Rest[I+2]-Rest[I+1]).unit();
+        const Vec LocalArm=Facing.inverse()*RestArm;
+        const Rot GripBasis=Rot::axis(Z,std::atan2(LocalArm.y,LocalArm.x))*
+            Rot::axis(Y,-std::asin(rl::clamp(LocalArm.z,-1.,1.)));
+        Rig.Grip[J]=Forearm*Delta[I+2]*Facing*GripBasis;
+        Target.wrist[J]=Target.elbow[J]+Forearm*Axis(1)*.274+Rig.Grip[J]*Vec{.086,0,-.012};
+        Rig.HandDelta[J]=BlendRotation({},Forearm*Delta[I+2]*Delta[I+1].inverse()*Forearm.inverse(),Weight);
+        Rig.ToeDelta[J]=BlendRotation({},Delta[I+6]*Delta[I+5].inverse(),Weight);
+        Target.thigh[J]=Target.hip+Rig.Pelvis*Y*(Sign*.105);
+        Target.knee[J]=Target.thigh[J]+Axis(3)*.410;
+        Target.ankle[J]=Target.knee[J]+Axis(4)*.408;
+        Target.shoe[J]=Delta[I+5]*Facing;
+        // The unarmed graph has no crouch sequence. Bend the animated stride
+        // around the original ankle contacts while retaining upper-body motion.
+        if(Crouch>0.){
+            Target.ankle[J]+=Up*(.315*Crouch)+Front*(.065*Crouch);
+            const Vec Pole=Front+Across*(Sign*.22);
+            Target.knee[J]=lerp(Target.knee[J],Walk::joint(Target.thigh[J],Target.ankle[J],Pole,.409),Crouch);
+        }
+        for(int N:{0,1,3,4}){
+            const Vec RestAxis=(Rest[I+N+1]-Rest[I+N]).unit();
+            const Vec Side=(Across-RestAxis*dot(Across,RestAxis)).unit();
+            Rig.Lateral[K+N]=Delta[I+N]*Side;
+            if(N==0)Rig.Lateral[K+N]=Arm*Rig.Lateral[K+N];
+            if(N==1)Rig.Lateral[K+N]=Forearm*Rig.Lateral[K+N];
+        }
+        const Vec WorldFoot=Simulation.s.frame().at(Target.ankle[J]);
+        for(double XPos:{-.07,.165}){
+            const Vec Sole=Target.shoe[J]*Vec{XPos,0,-Walk::sole};
+            const double Floor=Walker.floorAt(WorldFoot+Simulation.s.rotation*Sole);
+            GroundOffset=std::max(GroundOffset,Floor-WorldFoot.z-dot(Sole,Up));
+        }
     }
-    Body=Animated;
+    const Vec Lift=Up*(Walker.airborne()?0.:std::max(0.,GroundOffset));
+    auto Point=[&](Vec A,Vec D){return lerp(A,D+Lift,Weight);};
+    B.hip=Point(B.hip,Target.hip);
+    B.chest=Point(B.chest,Target.chest);
+    B.helmet=Point(B.helmet,Target.helmet);
+    B.headRotation=BlendRotation(B.headRotation,Target.headRotation,Weight);
+    for(int J=0;J<2;++J){
+        B.shoulder[J]=Point(B.shoulder[J],Target.shoulder[J]);
+        B.elbow[J]=Point(B.elbow[J],Target.elbow[J]);
+        B.wrist[J]=Point(B.wrist[J],Target.wrist[J]);
+        B.thigh[J]=Point(B.thigh[J],Target.thigh[J]);
+        B.knee[J]=Point(B.knee[J],Target.knee[J]);
+        B.ankle[J]=Point(B.ankle[J],Target.ankle[J]);
+        B.shoe[J]=BlendRotation(B.shoe[J],Target.shoe[J],Weight);
+    }
+    Render();
 }
 
 void ARearlinePawn::SetupGear()
@@ -89,7 +171,9 @@ void ARearlinePawn::UpdateGear()
     const auto& B=Geometry.bones;
     auto Segment=[&](int32 Index,rl::Vec Start,rl::Vec End,double Length){
         FVector Dir=ToEngine(End-Start);
-        FQuat Rotation=FRotationMatrix::MakeFromZY(Dir.GetSafeNormal(),ToEngine(Walker.active()?Walker.rightAxis(Simulation):Index==0?(B.shoulder[1]-B.shoulder[0]).unit():rl::Y)).ToQuat();
+        auto Side=Walker.active()?Walker.rightAxis(Simulation):Index==0?(B.shoulder[1]-B.shoulder[0]).unit():rl::Y;
+        if(WalkerPose.Weight>0)Side=rl::lerp(Side,WalkerPose.Lateral[Index],WalkerPose.Weight);
+        FQuat Rotation=FRotationMatrix::MakeFromZY(Dir.GetSafeNormal(),ToEngine(Side)).ToQuat();
         Gear[Index]->SetRelativeTransform(FTransform(Rotation,ToEngine(Start)*100.,FVector(1,1,Dir.Size()/Length)));
     };
     auto Attach=[&](int32 Index,rl::Vec Position,rl::Rot Rotation){
@@ -109,6 +193,7 @@ void ARearlinePawn::UpdateGear()
         const double Free=FMath::Max(Walker.blend,Simulation.s.posture.released[J]);
         const double T=.32+.68*Free;
         auto Hand=rl::Rot{rl::mix(B.wristRotation.w,Align.w,T),rl::lerp(B.wristRotation.v,Align.v,T)}.unit();
+        if(WalkerPose.Weight>0)Hand=BlendRotation(Hand,WalkerPose.Grip[J],WalkerPose.Weight);
         const auto WristBase=B.wrist[J]+Hand*rl::Vec{-.086,0,.012};
         Segment(K+1,B.elbow[J],WristBase,.274);
         Attach(K+2,B.wrist[J],Hand);

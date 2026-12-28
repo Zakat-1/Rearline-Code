@@ -55,14 +55,32 @@ void ARearlinePawn::PoseRider(){
     Vec Side=Lateral;
     Lateral=(B.shoulder[1]-B.shoulder[0]).unit();
     Bones[0]=Limb(B.hip,B.chest);
+    const auto& Rig=WalkerPose;
+    const double Alpha=Rig.Weight;
+    Basis Lower=Bones[0],Middle=Bones[0];
+    if(Alpha>0){
+        auto Twist=[&](Rot Rotation){
+            Lateral=lerp(Side,Rotation*Y,Alpha);
+            return Limb(B.hip,B.chest);
+        };
+        Lower=Twist(Rig.Pelvis);
+        Middle=Twist(Rig.Spine);
+        Bones[0]=Twist(Rig.Chest);
+    }
     Lateral=Side;
     Bones[1]=Basis{}.child(B.helmet,B.headRotation);
     for(int J=0;J<2;J++){
         int K=2+5*J;
-        Bones[K]=Limb(B.shoulder[J],B.elbow[J]);
-        Bones[K+1]=Limb(B.elbow[J],B.wrist[J]-(B.wrist[J]-B.elbow[J]).unit()*.076);
-        Bones[K+2]=Limb(B.thigh[J],B.knee[J]);
-        Bones[K+3]=Limb(B.knee[J],B.ankle[J]);
+        auto Segment=[&](int Index,Vec Start,Vec End){
+            Lateral=Alpha>0?lerp(Side,Rig.Lateral[2+6*J+Index],Alpha):Side;
+            return Limb(Start,End);
+        };
+        Bones[K]=Segment(0,B.shoulder[J],B.elbow[J]);
+        Vec Wrist=B.wrist[J]-(B.wrist[J]-B.elbow[J]).unit()*.076;
+        if(Alpha>0)Wrist=lerp(Wrist,B.wrist[J]+Rig.Grip[J]*Vec{-.086,0,.012},Alpha);
+        Bones[K+1]=Segment(1,B.elbow[J],Wrist);
+        Bones[K+2]=Segment(3,B.thigh[J],B.knee[J]);
+        Bones[K+3]=Segment(4,B.knee[J],B.ankle[J]);
         // Leg rest frames point down, with their local x pointing forward.
         for(int I:{K+2,K+3}){Bones[I].x=-Bones[I].x;Bones[I].y=-Bones[I].y;}
         Bones[K+4]=Basis{}.child(B.ankle[J],B.shoe[J]);
@@ -85,9 +103,29 @@ void ARearlinePawn::PoseRider(){
             for(int J=0;J<2;J++){
                 double W=J?V.Blend:1.-V.Blend;
                 if(W<=0)continue;
-                const auto& F=Bones[V.Bone[J]];const float* R=V.Record[J];
-                P+=F.at({R[0],R[1],R[2]})*W;
-                N+=(F.x*R[3]+F.y*R[4]+F.z.unit()*R[5])*W;
+                const int Id=V.Bone[J];
+                const auto& F=Bones[Id];const float* R=V.Record[J];
+                const Vec Local{R[0],R[1],R[2]};
+                auto Normal=[&](const Basis& Frame){return Frame.x*R[3]+Frame.y*R[4]+Frame.z.unit()*R[5];};
+                Vec Point=F.at(Local),Direction=Normal(F);
+                // RUV2 packs the spine, fingers and toes into their parent segments.
+                // Split their weights in bind space without changing the riding rig.
+                if(Alpha>0 && Id==0){
+                    const Basis& A=R[2]<.5?Lower:Middle;
+                    const Basis& C=R[2]<.5?Middle:F;
+                    const double T=smooth(2.*R[2]-(R[2]<.5?0.:1.));
+                    Point=lerp(A.at(Local),C.at(Local),T);
+                    Direction=lerp(Normal(A),Normal(C),T);
+                }else if(Alpha>0 && (Id==3||Id==8||Id==6||Id==11)){
+                    const bool Hand=Id==3||Id==8;
+                    const Rot Turn=Hand?Rig.HandDelta[Id>=8]:Rig.ToeDelta[Id>=8];
+                    const Vec Pivot=Hand?F.p+F.z:F.at({.12,0,-.055});
+                    const double T=Hand?smooth((R[2]-.87)/.23):smooth((R[0]-.10)/.06);
+                    Point=lerp(Point,Pivot+Turn*(Point-Pivot),T);
+                    Direction=lerp(Direction,Turn*Direction,T);
+                }
+                P+=Point*W;
+                N+=Direction*W;
             }
             if(HideHead&&V.Bone[0]==1)P=B.chest;
             N=N.unit();
