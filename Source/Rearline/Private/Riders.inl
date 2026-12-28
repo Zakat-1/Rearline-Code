@@ -1,12 +1,4 @@
-// Two influences per vertex, expressed in the rest frames built by PackRiders.py.
-namespace {
-struct FBoundPoint {
-    float Record[2][6],Blend;
-    uint32 Bone[2];
-    float UV[2],Tangent[4];
-};
-static_assert(sizeof(FBoundPoint)==84);
-}
+#include "RiderPoint.h"
 bool ARearlinePawn::LoadRider(int32 Choice){
     if(Choice==LoadedRider)return true;
     if(Choice){
@@ -16,7 +8,7 @@ bool ARearlinePawn::LoadRider(int32 Choice){
         const uint32* Counts=reinterpret_cast<const uint32*>(Bytes.GetData())+1;
         if(!Counts[0]||Counts[0]>100000||Counts[1]>800000||!Counts[2]||Counts[2]>32||
            16+12*Counts[2]+sizeof(FBoundPoint)*Counts[0]+4*Counts[1]!=size_t(Bytes.Num()))return false;
-        const auto* Points=reinterpret_cast<const FBoundPoint*>(Counts+3+Counts[2]*3);
+        auto* Points=reinterpret_cast<FBoundPoint*>(Bytes.GetData()+16+12*Counts[2]);
         for(uint32 I=0;I<Counts[0];++I)
             if(Points[I].Bone[0]>=12||Points[I].Bone[1]>=12)return false;
         const auto* Indices=reinterpret_cast<const uint32*>(Points+Counts[0]);
@@ -25,6 +17,8 @@ bool ARearlinePawn::LoadRider(int32 Choice){
         for(uint32 I=0;I<Counts[2];++I){
             const auto* Range=Counts+3+I*3;
             if(!Range[1]||!Range[2]||Range[1]>Counts[0]-Start||Range[2]>Counts[1]-First||Range[2]%3)return false;
+            if(Choice==1 && Range[0]==3)
+                for(uint32 J=0;J<Range[1];++J)Points[Start+J].BindCollar();
             for(uint32 J=0;J<Range[2];++J)if(Indices[First+J]>=Range[1])return false;
             FString Path=FString::Printf(TEXT("/Game/Rearline/RiderMaps/M_R%d_%u"),Choice,Range[0]);
             auto* Mat=LoadObject<UMaterialInterface>(nullptr,*Path);
@@ -38,6 +32,7 @@ bool ARearlinePawn::LoadRider(int32 Choice){
     }else SkinData.Reset();
     Parts[rl::Rider]->ClearAllMeshSections();
     LoadedRider=Choice;
+    SelectWalkerBody();
     UE_LOG(LogTemp,Display,TEXT("RIDER_SELECTED id=%d"),Choice);
     return true;
 }
@@ -69,6 +64,10 @@ void ARearlinePawn::PoseRider(){
     }
     Lateral=Side;
     Bones[1]=Basis{}.child(B.helmet,B.headRotation);
+    if(LoadedRider==1){
+        // The sport helmet socket sits forward of the base of the skull.
+        Bones[1].p=B.chest+Bones[0].z.unit()*.078+Bones[1].z*.132+Bones[1].x*.024;
+    }
     for(int J=0;J<2;J++){
         int K=2+5*J;
         auto Segment=[&](int Index,Vec Start,Vec End){

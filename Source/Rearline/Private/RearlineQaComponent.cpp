@@ -6,6 +6,7 @@
 #include "RearlineVfxComponent.h"
 #include "RearlinePresentation.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Components/PoseableMeshComponent.h"
 #include "Animation/AnimInstance.h"
 #include "ProceduralMeshComponent.h"
 #include "GameFramework/PlayerController.h"
@@ -77,13 +78,26 @@ TOptional<bool> URearlineQaComponent::BeforeMenu(APlayerController* PC, float De
             for(int I=0;I<115;++I)W.step(Bike.Simulation,1./60.,0,0,0,false,false);
         }
         if(F>0){
-            const auto& B=Bike.Geometry.bones;
-            UE_LOG(LogTemp,Display,TEXT("BODY_QA rider=%d frame=%d weight=%.2f hip=%.4f head=%.4f elbow=%.4f foot=%.4f crouch=%.2f air=%d"),
-                Choice,F,Bike.WalkerPose.Weight,B.hip.z,B.helmet.z,B.elbow[0].x-B.hip.x,B.ankle[0].x-B.hip.x,W.crouchBlend,W.airborne());
+            const auto* Body=Bike.WalkerBody.Get();
+            if(!Body||!Body->IsVisible()||Bike.BoundRider!=Choice||Bike.WalkerMesh->IsVisible()){
+                UE_LOG(LogTemp,Error,TEXT("BODY_QA_FAILED rider=%d frame=%d"),Choice,F);
+            }else{
+                const auto& Source=Bike.WalkerMesh->GetComponentSpaceTransforms();
+                const auto& Skin=Body->GetComponentSpaceTransforms();
+                int32 Matched=0;
+                for(int32 I=0;I<Skin.Num();++I)
+                    if(Source.IsValidIndex(I)&&Skin[I].Equals(Source[I],.001))++Matched;
+                auto Loc=[&](const TCHAR* Name){return Skin[Body->GetBoneIndex(Name)].GetTranslation();};
+                const auto Hip=Loc(TEXT("pelvis"));
+                UE_LOG(LogTemp,Display,TEXT("BODY_QA rider=%d frame=%d weight=%.2f hip=%.4f head=%.4f elbow=%.4f foot=%.4f crouch=%.2f air=%d bones=%d matched=%d"),
+                    Choice,F,Bike.WalkerPose.Weight,Hip.Z,Loc(TEXT("head")).Z,Loc(TEXT("lowerarm_l")).Y-Hip.Y,
+                    Loc(TEXT("foot_l")).Y-Hip.Y,W.crouchBlend,W.airborne(),Skin.Num(),Matched);
+            }
         }
         W.step(Bike.Simulation,1./60.,(F>=45&&F<265)||F>=350?1.:0.,0,0,F>=120&&F<265,F==201,F>=165&&F<265,F==304);
         Bike.Pose(1.f/60.f);
-        if(F==40||F==94||F==158||F==193||F==218||F==249||F==282||F==344||F==399)
+        if(F==40||F==94||F==158||F==193||F==218||F==249||F==282||F==344||F==399||
+           (Choice==1&&(F==12||F==22||F==32)))
             FScreenshotRequest::RequestScreenshot(false);
         return true;
     }
@@ -181,9 +195,8 @@ TOptional<bool> URearlineQaComponent::BeforeMenu(APlayerController* PC, float De
         Bike.Pose(DeltaSeconds);
         if(F==13){
             if(K==13){
-                const bool bVisible=Bike.LoadedRider
-                    ? Bike.Parts[rl::Rider]->IsVisible() && Bike.Parts[rl::Rider]->GetNumSections()>0
-                    : !Bike.Gear.IsEmpty() && Bike.Gear[0]->IsVisible();
+                const bool bVisible=Bike.WalkerBody.IsValid() && Bike.WalkerBody->IsVisible()
+                    && Bike.BoundRider==Bike.LoadedRider;
                 UE_LOG(LogTemp,Display,TEXT("WALKER_QA rider=%d visible=%d mannequin=%d anim=%s"),
                     Bike.LoadedRider,bVisible,Bike.WalkerMesh->IsVisible(),*GetNameSafe(Bike.WalkerMesh->GetAnimInstance()));
             }
@@ -365,6 +378,13 @@ void URearlineQaComponent::ApplyCamera(FMinimalViewInfo& OutResult) const
         OutResult.Location=Aim+FVector(168,-302,52);
         OutResult.Rotation=(Aim-OutResult.Location).Rotation();
         OutResult.FOV=65.f;
+        if(WalkFrame>420&&WalkFrame<=455){
+            const FVector Focus=ToEngine(Bike.Walker.pos)*100.+FVector(0,0,158);
+            const FVector Eye=WalkFrame<=436?FVector(103,-30,3):WalkFrame<=447?FVector(22,-112,7):FVector(-98,-54,11);
+            OutResult.Location=Focus+Eye;
+            OutResult.Rotation=(-Eye).Rotation();
+            OutResult.FOV=49.f;
+        }
     }
     if(MountFrame>=0){
         const auto& Root=Bike.Geometry.frame[rl::Chassis];

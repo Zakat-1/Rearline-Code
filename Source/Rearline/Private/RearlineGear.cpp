@@ -18,6 +18,12 @@ void ARearlinePawn::ApplyWalkerAnimation()
     using namespace rl;
     if(!bWalkerPosePending)return;
     bWalkerPosePending=false;
+    if(Walker.blend==1. && ApplyMannequinPose()){
+        WalkerPose.Weight=1.;
+        return;
+    }
+    // The saddle solver still controls the transition and the legacy fallback.
+    Parts[Rider]->SetVisibility(true);
     auto Render=[this](){
         if(LoadedRider)PoseRider();
         else if(Geometry.authoredRider)UpdateGear();

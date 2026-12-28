@@ -1,6 +1,7 @@
 #include "RearlinePawn.h"
 #include "WalkerAnimInstance.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Components/PoseableMeshComponent.h"
 #include "RearlineAudioComponent.h"
 #include "RearlineVfxComponent.h"
 #include "RearlineWorkshopComponent.h"
@@ -107,6 +108,7 @@ void ARearlinePawn::BeginPlay()
     StoreOptions(false);
     SetupGear();
     if(!LoadRider(RiderChoice))RiderChoice=0;
+    SelectWalkerBody();
     Audio->SetupSound();
 #if !UE_BUILD_SHIPPING
     Qa->Configure();
@@ -318,7 +320,9 @@ void ARearlinePawn::Pose(float DeltaSeconds)
         Parts[Index]->SetWorldLocationAndRotation(ToEngine(F.p)*100.0,
             FRotationMatrix::MakeFromXZ(ToEngine(F.x),ToEngine(F.z)).ToQuat());
     }
-    Parts[rl::Rider]->SetVisibility(!View.inspect);
+    const bool Walking=Walker.blend==1. && !View.inspect && BoundRider==LoadedRider && WalkerBody.IsValid();
+    Parts[rl::Rider]->SetVisibility(!View.inspect && !Walking);
+    if(WalkerBody.IsValid() && !Walking)WalkerBody->SetVisibility(false);
     Parts[rl::Helmet]->SetVisibility(!View.inspect && (View.mode!=1 || Simulation.s.crashed));
     View.fov=FieldOfView;
     View.horizon=HorizonStability;
@@ -350,7 +354,9 @@ void ARearlinePawn::Pose(float DeltaSeconds)
             bWalkerPosePending=Walker.blend>.88 && WalkerMesh->IsComponentTickEnabled() && !View.inspect;
         }
     }
-    if(LoadedRider){
+    if(Walking && bWalkerPosePending){
+        for(auto& Piece:Gear)Piece->SetVisibility(false);
+    }else if(LoadedRider){
         for(auto& Piece:Gear)Piece->SetVisibility(false);
         if(!View.inspect && !bWalkerPosePending)PoseRider();
     }else if(Geometry.authoredRider && !bWalkerPosePending)UpdateGear();

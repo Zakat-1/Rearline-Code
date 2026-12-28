@@ -9,6 +9,7 @@
 class UProceduralMeshComponent;
 class UStaticMeshComponent;
 class USkeletalMeshComponent;
+class UPoseableMeshComponent;
 class UMaterialInterface;
 class URearlineAudioComponent;
 class URearlineVfxComponent;
@@ -117,6 +118,10 @@ private:
     void SetupGear();
     void UpdateGear();
     void ApplyWalkerAnimation();
+    void SelectWalkerBody();
+    bool ApplyMannequinPose();
+    TWeakObjectPtr<UPoseableMeshComponent> WalkerBody;
+    int32 BoundRider=INDEX_NONE;
     // Chassis-space axes for the rigid gear and the two weighted rider meshes.
     struct FWalkerPose {
         double Weight=0;

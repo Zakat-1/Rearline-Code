@@ -9,12 +9,17 @@ if($Process.ExitCode){throw 'Walker review failed'}
 $Log=Join-Path $Dir 'WalkerReview.log'
 Copy-Item "$Game\Saved\Logs\Rearline.log" $Log
 $Shots=@(Get-ChildItem "$Game\Saved\Screenshots\Windows" -Filter 'ScreenShot*.png'|Where-Object LastWriteTime -ge $Start|Sort-Object LastWriteTime,Name)
-if($Shots.Count -ne 27){throw "Unexpected frame count $($Shots.Count)"}
-for($I=0;$I -lt 27;$I++){Copy-Item $Shots[$I].FullName "$Dir\Walk$I.png"}
-if(Select-String $Log -Pattern 'RIDER_LOAD_FAILED|Fatal error|Ensure condition failed|Accessed None' -Quiet){throw 'See WalkerReview.log'}
+if($Shots.Count -ne 30){throw "Unexpected frame count $($Shots.Count)"}
+for($I=0;$I -lt 3;$I++){Copy-Item $Shots[$I+9].FullName "$Dir\Collar$I.png"}
+for($I=0;$I -lt 27;$I++){
+    $Index=if($I -lt 9){$I}else{$I+3}
+    Copy-Item $Shots[$Index].FullName "$Dir\Walk$I.png"
+}
+if(Select-String $Log -Pattern 'RIDER_LOAD_FAILED|Fatal error|Ensure condition failed|Accessed None|BODY_QA_FAILED|WALKER_RIG_MISMATCH' -Quiet){throw 'See WalkerReview.log'}
 foreach($Rider in 0..2){
     $Frames=@(Select-String $Log -Pattern "BODY_QA rider=$Rider .*weight=1.00 ")
     if($Frames.Count -ne 419){throw "Incomplete pose transfer on rider $Rider"}
+    if(@($Frames[0..303] -notmatch 'bones=89 matched=89').Count){throw "Mannequin pose differs on rider $Rider"}
     foreach($State in 'air=1','crouch=1.00'){
         if(!($Frames -match $State)){throw "Missing $State"}
     }
