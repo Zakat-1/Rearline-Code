@@ -1,4 +1,5 @@
 #include "Scene.h"
+#include "RideContacts.h"
 #include "Shapes.h"
 
 namespace rl {
@@ -203,11 +204,18 @@ void Scene::buildBike(int id) {
         helm.use(ink,Plastic).ball({-.119,side*.041,.091},{.01,.026,.012},Rot::axis(Y,.44));
     }
 }
-static Vec joint(Vec a, Vec b, double l1, double l2, Vec pole){
-    Vec u=(b-a).unit();
-    double length=std::max(.0001,(b-a).len());
-    double x=clamp((l1*l1-l2*l2+length*length)/(2*length),0,l1);
-    return a+u*x+(pole-u*dot(pole,u)).unit()*std::sqrt(std::max(0.,l1*l1-x*x));
+// Move only around the reach circle. Both joint lengths and the distal
+// contact stay invariant, including when a pole crosses the limb axis.
+static Vec trackPole(Vec start,Vec end,Vec joint,Vec previous,double dt){
+    Vec axis=(end-start).unit();
+    Vec center=start+axis*dot(axis,joint-start);
+    Vec a=previous-center;
+    a=(a-axis*dot(a,axis)).unit();
+    Vec b=joint-center;
+    if(a.norm2()<.5||b.len()<1.e-6)return joint;
+    double angle=std::atan2(dot(axis,cross(a,b)),dot(a,b));
+    const double limit=std::min(5.*pi,4./b.len())*dt;
+    return center+Rot::axis(axis,clamp(angle,-limit,limit))*a*b.len();
 }
 void Scene::pose(const Ride& ride,bool detailed,bool hideRider){
     const State& s=ride.s;
@@ -271,7 +279,15 @@ void Scene::pose(const Ride& ride,bool detailed,bool hideRider){
     }
     Draw r{parts[Rider]};
     const Posture& pose=s.posture;
-    auto targetGrip=[&](double Side){return handleGrip(b,Side);};
+    const double elapsed=s.elapsed-poseTime;
+    const bool continuous=poseTime>=0 && elapsed>=0 && elapsed<.1;
+    poseTime=s.elapsed;
+    const Contacts anchors(ride);
+    const auto& body=anchors.body;
+    const auto& skin=anchors.shape;
+    const double fullReach=span(body.upper,body.fore+body.palm,8*deg);
+    const double armReach=std::min(fullReach,mix(.622,fullReach,smooth(s.palm.reach)));
+    const double shoulderWidth=body.shoulder;
     Vec delta=s.rider-pose.massShift-b.seatedMass;
     Vec hip=seatHip(s,b);
     Vec chest=pose.shoulder+delta*1.17;
@@ -280,12 +296,13 @@ void Scene::pose(const Ride& ride,bool detailed,bool hideRider){
     if(pose.seatStand>.001){
         const double pull=sat(-delta.x/.21);
         Vec crouch=pose.hip+Vec{clamp(delta.x*.18,-.034,.044),delta.y*.38,-.045*pull};
+        crouch.z+=anchors.standing(1).z-b.standPad.z;
         hip=lerp(hip,crouch,pose.seatStand);
         chest=lerp(chest,crouch+(pose.shoulder-pose.hip)+Vec{0,delta.y*.26,-.041*pull},pose.seatStand);
     }
     if(pose.crossKnee>.001){
         Vec planted=pose.hip+Vec{delta.x*.11,delta.y*.42,-.017*std::abs(delta.x)};
-        const Vec rightLeg=planted+Y*.112-pose.foot[1];
+        const Vec rightLeg=planted+Y*body.pelvis-pose.foot[1];
         if(rightLeg.len()>.809)planted-=rightLeg.unit()*(rightLeg.len()-.809);
         hip=lerp(hip,planted,pose.crossKnee);
         chest=lerp(chest,planted+pose.shoulder-pose.hip+delta*.32,pose.crossKnee);
@@ -300,17 +317,88 @@ void Scene::pose(const Ride& ride,bool detailed,bool hideRider){
     hip.z+=rise;
     chest.z+=rise;
     chest.z-=std::min(.081,s.bump*.026);
-    // Keep the spine length while the shoulders pivot towards the reachable grips.
-    chest=hip+(chest-hip).unit()*.417;
-    for(int pass=0;pass<2;++pass)for(int j=0;j<2;++j){
+    // Solve the pelvis against loaded legs before asking the arms to reach.
+    // Two planted knees constrain it to the intersection circle of two spheres.
+    const double one=pose.fixedKnee[0]*(1-loose);
+    const double both=pose.fixedKnee[1]*(1-loose);
+    Vec left=pose.knee[0]+Y*body.pelvis,right=pose.knee[1]-Y*body.pelvis;
+    const double plantWeight=smooth((one-.55)/.45);
+    if(plantWeight>0){
+        Vec target=left+(hip-left).unit()*body.thigh;
+        Vec axis=right-left;
+        if(both>0 && axis.len()>1.e-6){
+            Vec mid=(left+right)*.5;
+            Vec radial=hip-mid-axis.unit()*dot(hip-mid,axis.unit());
+            double radius=std::sqrt(std::max(0.,body.thigh*body.thigh-.25*axis.norm2()));
+            target=lerp(target,mid+radial.unit()*radius,sat(both/one));
+        }
+        Vec shift=(target-hip)*plantWeight;
+        hip+=shift;chest+=shift;
+    }
+    const double reachLeg=span(body.thigh,body.shin,4*deg);
+    for(int pass=0;pass<6;pass++){
+        for(int j=0;j<2;j++){
+            const double side=j?1.:-1.;
+            const double weight=(1-pose.fixedKnee[j])*(1-loose)*(1-circle+sat(side*s.hang));
+            Vec toAnkle=pose.foot[j]-hip-Y*(side*body.pelvis);
+            Vec adjust=toAnkle.unit()*(std::max(0.,toAnkle.len()-reachLeg)*weight);
+            hip+=adjust;chest+=adjust;
+        }
+        if(plantWeight>0&&both<one){
+            Vec adjust=(left+(hip-left).unit()*body.thigh-hip)*plantWeight*(1-both);
+            hip+=adjust;chest+=adjust;
+        }
+    }
+    if(plantWeight>0 && one>both){
+        // Keep the opposite peg locked without shortening the planted thigh.
+        Vec center=pose.foot[1]-Y*body.pelvis;
+        Vec d=center-left;
+        if((hip-center).len()>reachLeg&&d.len()>1.e-6){
+            Vec axis=d.unit();
+            double along=clamp((body.thigh*body.thigh+d.norm2()-reachLeg*reachLeg)/(2*d.len()),-body.thigh,body.thigh);
+            Vec radial=(Z-axis*dot(Z,axis)).unit();
+            Vec target=left+axis*along+radial*std::sqrt(std::max(0.,body.thigh*body.thigh-along*along));
+            Vec shift=(target-hip)*plantWeight*(1-both);
+            hip+=shift;chest+=shift;
+        }
+    }
+    // Limit pelvis travel before solving the arms, never after pinning a grip.
+    if(continuous && !loose && !s.palm.reach){
+        const Vec change=hip-priorRide.hip;
+        const double maxStep=3.0*elapsed;
+        if(change.len()>maxStep){
+            Vec correction=change.unit()*maxStep-change;
+            hip+=correction;chest+=correction;
+        }
+    }
+    // Preserve the trunk length and move the shoulder line on its sphere.
+    // For a fixed hip and hand, reachability is a spherical cap.
+    chest=hip+(chest-hip).unit()*body.back;
+    for(int pass=0;pass<6;++pass)for(int j=0;j<2;++j){
         const double side=j?1.:-1.;
-        Vec goal=turn*targetGrip(side)+offset-Y*(side*.17);
-        Vec v=goal-chest;
-        chest+=v.unit()*(std::max(0.,v.len()-.622)*(1-pose.released[j]));
+        Vec goal=anchors.grip(side)-Y*(side*shoulderWidth);
+        Vec v=goal-hip;
+        double d=v.len();
+        if(d<1e-6 || (goal-chest).len()<=armReach)continue;
+        Vec axis=v/d;
+        double c=clamp((d*d+body.back*body.back-armReach*armReach)/(2*d*body.back),-1,1);
+        Vec tangent=chest-hip;
+        tangent=(tangent-axis*dot(tangent,axis)).unit();
+        if(tangent.norm2()<.5)tangent=cross(axis,Y).unit();
+        Vec target=axis*c+tangent*std::sqrt(1-c*c);
+        chest=hip+lerp(chest-hip,target*body.back,1-pose.released[j]).unit()*body.back;
+    }
+    for(int pass=0;pass<4;++pass)for(int j=0;j<2;++j){
+        double side=j?1.:-1.;
+        Vec spanToGrip=anchors.grip(side)-chest-Y*(side*shoulderWidth);
+        Vec move=spanToGrip.unit()*(std::max(0.,spanToGrip.len()-armReach)*(1-pose.released[j]));
+        hip+=move;
+        chest+=move;
     }
     const auto& palm=s.palm;
     const double drag=smooth(palm.reach)*(1-loose);
     Vec shoulderAxis=Y;
+    const double width=mix(shoulderWidth,body.extendedShoulder(),drag);
     if(drag>0){
         // Rotate a rigid shoulder girdle. Keep its axis perpendicular to
         // the spine even while the rider is halfway off the seat.
@@ -319,11 +407,11 @@ void Scene::pose(const Ride& ride,bool detailed,bool hideRider){
         Vec upright=(chest-hip).unit();
         Vec trunk=lerp(upright,palm.spine,drag);
         trunk=(trunk-shoulderAxis*dot(trunk,shoulderAxis)).unit();
-        Vec back=trunk*mix(backLength,.417,drag);
-        chest=lerp(hip,palm.chest-palm.spine*.417,drag)+back;
-        Vec anchor=turn*targetGrip(-palm.side)+offset;
-        Vec span=anchor-chest+shoulderAxis*(palm.side*mix(.17,.181,drag));
-        chest+=span.unit()*std::max(0.,span.len()-mix(.63,.67,drag));
+        Vec back=trunk*mix(backLength,body.back,drag);
+        chest=lerp(hip,palm.chest-palm.spine*body.back,drag)+back;
+        Vec anchor=anchors.grip(-palm.side);
+        Vec span=anchor-chest+shoulderAxis*(palm.side*width);
+        chest+=span.unit()*std::max(0.,span.len()-armReach);
         hip=chest-back;
     }
     hip=lerp(hip,s.rider-Z*.08,loose);
@@ -331,6 +419,8 @@ void Scene::pose(const Ride& ride,bool detailed,bool hideRider){
     Vec spine=(chest-hip).unit();
     Vec neck=chest+spine*.105;
     Rot headRot=Rot::axis(Y,s.pitch*.61*(1-loose)+.1)*Rot::axis(X,s.lean*.52*(1-loose));
+    const double lookAhead=clamp(s.omega.z*.32,-35*deg,35*deg)*smooth(s.speed/3.)*(1-loose);
+    headRot=Rot::axis(Z,lookAhead)*headRot;
     Vec helmet=neck+headRot*Vec{.035,0,.135};
     bones.helmet=helmet;
     bones.headRotation=headRot;
@@ -363,8 +453,8 @@ void Scene::pose(const Ride& ride,bool detailed,bool hideRider){
     for(double sign:{-1.,1.}){
         Vec y=Y*sign;
         int j=sign>0?1:0;
-        Vec shoulder=chest+shoulderAxis*(sign*mix(.17,.181,drag));
-        Vec onBar=turn*targetGrip(sign)+offset;
+        Vec shoulder=chest+shoulderAxis*(sign*width);
+        Vec onBar=anchors.grip(sign);
         Vec free=shoulder+y*.559+Vec{-.13,0,-.139};
         const double release=pose.released[j];
         Vec hand=lerp(onBar,free,release)+Z*(.73*release*(1-release));
@@ -373,13 +463,21 @@ void Scene::pose(const Ride& ride,bool detailed,bool hideRider){
             const double swing=drag;
             hand=lerp(onBar,palm.glove,swing)+(y*.32+Z*.115-X*.04)*(4*swing*(1-swing));
             Vec arm=hand-shoulder;
-            double limit=mix(.63,.674,drag);
+            double limit=armReach;
             if(arm.len()>limit)hand=shoulder+arm.unit()*limit;
         }
         hand=lerp(hand,shoulder+Vec{.23,.25*sign,-.41},loose);
         Vec elbowPole={-.32,sign*.65,-1};
         if(sign==palm.side)elbowPole=lerp(elbowPole,Vec{-.25,sign*.15,-1.},smooth(drag*3));
-        Vec elbow=joint(shoulder,hand,.323,.31+.042*drag,elbowPole);
+        // Scapular motion for a planted hand precedes elbow extension.
+        const Vec toHand=hand-shoulder;
+        const double inner=span(body.upper,body.fore+body.palm,150*deg);
+        shoulder+=toHand.unit()*(toHand.len()-clamp(toHand.len(),inner,fullReach));
+        Vec elbow=hinge(shoulder,hand,body.upper,body.fore+body.palm,elbowPole,8*deg,150*deg);
+        if(continuous)elbow=trackPole(shoulder,hand,elbow,priorRide.elbow[j],elapsed);
+        const double lever=j?s.input.front:(b.cvt?s.input.rear:double(s.input.clutch));
+        const double roll=j?s.input.throttle*42*deg:0.;
+        bones.gripRotation[j]=turn*Rot::axis(Y,(roll-lever*8*deg)*(1-release));
         bones.shoulder[j]=shoulder;
         bones.elbow[j]=elbow;
         bones.wrist[j]=hand;
@@ -394,8 +492,11 @@ void Scene::pose(const Ride& ride,bool detailed,bool hideRider){
         r.ball(hand+Z*.012,{.058,.056,.042});
         for(int i=0;i<4;++i)r.use(ink,Rubber).ball(hand+turn*Vec{.03,.022*i-.033,.003},{.019,.011,.029}, {},8);
         }
-        Vec thigh=hip+y*.112;
+        Vec thigh=hip+y*body.pelvis;
         Vec ankle=lerp(pose.foot[j],s.rider+Vec{.31,.16*sign,-.66},loose);
+        const double standing=pose.seatStand*(1-loose);
+        const Vec original={b.standPad.x,sign*b.standPad.y,b.standPad.z};
+        ankle+=(anchors.standing(sign)-original)*standing;
         const double hanging=sat(-sign*s.hang)*(1.-loose);
         const double planted=sat(sign*s.hang)*(1.-loose);
         if(circle>.001){
@@ -428,16 +529,44 @@ void Scene::pose(const Ride& ride,bool detailed,bool hideRider){
         pole=lerp(pole,{1,-sign*(b.cvt?.62:.18),.02},planted);
         pole=lerp(pole,{.62,sign*.91,.06},hanging);
         pole.y+=sign*.55*swap;
-        Vec knee=lerp(joint(thigh,ankle,.41,.408,pole),pose.knee[j],pose.fixedKnee[j]*(1-loose));
+        const double pinned=pose.fixedKnee[j]*(1-loose);
+        Vec knee=hinge(thigh,ankle,body.thigh,body.shin,pole,4*deg,156*deg);
+        if(pinned<1){
+            const double clearance=skin.halfWidth(knee)+body.pelvis*.55;
+            const double overlap=std::max(0.,clearance-sign*knee.y);
+            pole+=y*((1-pinned)*(1-circle)*(1-pose.rack)*(1-loose)*overlap/body.thigh);
+            knee=hinge(thigh,ankle,body.thigh,body.shin,pole,4*deg,156*deg);
+        }
+        if(pinned>0){
+            Vec requested=lerp(knee,pose.knee[j],smooth(pinned));
+            knee=thigh+(requested-thigh).unit()*body.thigh;
+            ankle=knee+(ankle-knee).unit()*body.shin;
+        }
+        if(continuous && pinned>.001 && pinned<.999){
+            Vec target=ankle-priorRide.ankle[j];
+            if(target.len()>5.*elapsed){
+                ankle=priorRide.ankle[j]+target.unit()*(5.*elapsed);
+                knee=hinge(thigh,ankle,body.thigh,body.shin,knee-thigh,4*deg,156*deg);
+            }
+        }
+        if(continuous && pinned<.99){
+            Vec tracked=trackPole(thigh,ankle,knee,priorRide.knee[j],elapsed);
+            knee=tracked;
+        }
         bones.thigh[j]=thigh;
         bones.knee[j]=knee;
         bones.ankle[j]=ankle;
         bones.shoe[j]=Rot::axis(Z,sign*.074-(j?0.:.84*pose.crossKnee))*Rot::axis(Y,hanging*.63+pose.fixedKnee[j]*.32+(j?0.:1.26*pose.crossKnee));
+        if(j&&!b.cvt){
+            double toe=s.input.rear*(1-pose.rack)*(1-pinned)*(1-loose);
+            bones.shoe[j]=bones.shoe[j]*Rot::axis(Y,12*deg*toe);
+        }
         if(dab>.001){
             auto level=(s.rotation.inverse()*Rot::axis(Z,s.heading)).unit();
             if(level.w<0)level={-level.w,-level.v};
             bones.shoe[j]=Rot::axis(level.v.unit(),2.*std::acos(clamp(level.w,0.,1.))*dab);
         }
+        if(j==1)priorRide=bones;
         if(authoredRider)continue;
         cloth(thigh,knee,.104,.074,.96,0x35373b,.005);
         r.use(0x36373a,Cloth);

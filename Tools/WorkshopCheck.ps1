@@ -1,5 +1,6 @@
-param([switch]$FromCapture,[switch]$Cast,[switch]$Drag)
+param([switch]$FromCapture,[switch]$Cast,[switch]$Drag,[ValidateRange(-1,2)][int]$MatrixRider=-1)
 $CastArg=if($Cast){"-CastReview"}elseif($Drag){"-DragReview"}else{""}
+if($MatrixRider -ge 0){$CastArg="-CastReview -MatrixRider=$MatrixRider"}
 $ErrorActionPreference='Stop'
 $Root=Split-Path -Parent $PSScriptRoot
 $Dir=Join-Path $Root 'BuildLocal'

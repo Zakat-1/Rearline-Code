@@ -38,6 +38,8 @@ struct Input {
     bool releaseLeft=false,releaseRight=false,reach=false;
 };
 struct Wheel {
+    double strikeSpeed=0;
+    bool bottomed=false;
     double compression=0, spin=0, angle=0, load=0, gap=0, slip=0;
     bool contact() const { return load>12; }
 };
@@ -64,11 +66,13 @@ struct RiderFall {
     double slip=0, rate=0, age=0, heading=0;
 };
 struct State {
-    Vec pos, velocity, omega, cg, rider;
+    Vec pos, velocity, omega, cg, rider, principal;
+    Vec angularMomentum(const Spec& b)const;
     Rot rotation;
     Wheel wheel[2];
     Input input;
-    Posture posture;
+    Posture posture,poseDriver;
+    double supportDriver=0;
     double steer=0, engine=0, ratio=0, clutch=0, shiftTime=0;
     double pitch=0, lean=0, heading=0, balance=0, speed=0, elapsed=0;
     double hang=0,phase=0, support=1, weave=0, flex=0;
@@ -105,7 +109,7 @@ class Ride {
     void updateStats();
 public:
     static constexpr double dt=1.0/360;
-    int vehicle=0;
+    int vehicle=0,avatar=0;
     Assist assist=Assist::Sport;
     bool rail=true;
     // World metres, upward normal. The caller owns the context.

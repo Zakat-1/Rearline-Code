@@ -31,7 +31,8 @@ for(int id=0;id<3;++id){
     r.reset(id);
     Input stand;stand.stance=Stance::SeatStand;
     r.advance(1.7,stand);
-    const Vec pad=id==0?Vec{.086,.069,.895}:id==1?Vec{.304,.066,1.027}:Vec{.291,.073,.943};
+    // Independent LOD0 vertical ray heights from SM_*_Chassis plus 80 mm boot.
+    const Vec pad=id==0?Vec{.086,.069,.899139}:id==1?Vec{.304,.066,1.104389}:Vec{.291,.073,.950967};
     const Vec bar=id==0?Vec{.972,.302,1.141}:id==1?Vec{1.08,.336,1.268}:Vec{1.008,.323,1.08};
     int lifted=0;
     for(int tick=0;tick<3*fps;++tick){
@@ -279,6 +280,8 @@ for(int id=0;id<3;++id){
        int outer=dir<0?1:0;g.pose(r,true);
        const int freeFoot=1-outer;
        Vec peg=id==0?Vec{-.115,.244*dir,.702}:Vec{-.271,.057*dir,1.103};
+       if((g.bones.ankle[outer]-peg).len()>=.002 || dir*g.bones.ankle[freeFoot].y<=.33)
+           std::fprintf(stderr,"bike %d hz%d time%.3f drift %.4f free %.4f tilt%.3f pitch%.3f crash%d\n",id,fps,s.elapsed,(g.bones.ankle[outer]-peg).len(),dir*g.bones.ankle[freeFoot].y,s.lean,s.pitch,s.crashed);
        assert((g.bones.ankle[outer]-peg).len()<.002 && dir*g.bones.ankle[freeFoot].y>.33);
        for(double x:{-.064,.166})for(double y:{-.057,.057}){
           Vec sole=s.frame().at(g.bones.ankle[freeFoot]+g.bones.shoe[freeFoot]*Vec{x,y,-.08});

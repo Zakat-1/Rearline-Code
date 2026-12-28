@@ -88,7 +88,7 @@ static Posture postureFor(const Spec& b,const Input& input,double phase=0,double
             double dir=i?1.:-1.;
             double freeLeg=.5*(1.-dir*weight);
             Vec support=hop?b.ankleTop+Vec{-.064,.092*dir,0}:
-                scooter?Vec{-.115,.244*peg,.702}:barEnd(b,peg)+Vec{.072,-.046*peg,.095};
+                rearSupport(b,peg);
             Vec raised=hop?Vec{-.18,.151*dir,.201}:Vec{.205,peg*((scooter?.157:.291)+.06*std::abs(bank)),scooter?-.128:-.147};
             p.foot[i]=support+raised*freeLeg+Vec{-.059,dir*.037,.237}*flight;
         }
@@ -105,9 +105,7 @@ static Posture postureFor(const Spec& b,const Input& input,double phase=0,double
     default:break;
     }
     for(int i=0;i<2;++i){
-        const Vec reach=handleGrip(b,i?1.:-1.);
-        const bool gripRequired=input.stance==Stance::Outrigger || input.stance==Stance::SeatStand;
-        const bool released=(i?input.releaseRight:input.releaseLeft) || (!gripRequired && (p.shoulder+Y*(i?.17:-.17)-reach).len()>.68);
+        const bool released=i?input.releaseRight:input.releaseLeft;
         p.released[i]=released?1.:0.;
         if(released)p.massShift+=Vec{-.021,i?.03:-.03,-.004};
     }

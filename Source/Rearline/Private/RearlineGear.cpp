@@ -195,10 +195,11 @@ void ARearlinePawn::UpdateGear()
         const auto Axis=(B.wrist[J]-B.elbow[J]).unit();
         auto Align=rl::Rot::axis(rl::Z,std::atan2(Axis.y,Axis.x))*rl::Rot::axis(rl::Y,-std::asin(rl::clamp(Axis.z,-1.,1.)));
         if(Simulation.s.palm.reach>0 && Axis.x>-.9999)Align=rl::Rot{1.+Axis.x,rl::cross(rl::X,Axis)}.unit();
-        if(Align.w*B.wristRotation.w+rl::dot(Align.v,B.wristRotation.v)<0)Align={-Align.w,-Align.v};
+        const auto Grip=B.gripRotation[J];
+        if(Align.w*Grip.w+rl::dot(Align.v,Grip.v)<0)Align={-Align.w,-Align.v};
         const double Free=FMath::Max(Walker.blend,Simulation.s.posture.released[J]);
         const double T=.32+.68*Free;
-        auto Hand=rl::Rot{rl::mix(B.wristRotation.w,Align.w,T),rl::lerp(B.wristRotation.v,Align.v,T)}.unit();
+        auto Hand=rl::Rot{rl::mix(Grip.w,Align.w,T),rl::lerp(Grip.v,Align.v,T)}.unit();
         if(WalkerPose.Weight>0)Hand=BlendRotation(Hand,WalkerPose.Grip[J],WalkerPose.Weight);
         const auto WristBase=B.wrist[J]+Hand*rl::Vec{-.086,0,.012};
         Segment(K+1,B.elbow[J],WristBase,.274);

@@ -109,7 +109,9 @@ TOptional<bool> URearlineQaComponent::BeforeMenu(APlayerController* PC, float De
         if(!F){
             Bike.BikeId=Test<48?Test/16:(Test-48)/4;Shop.Current[Bike.BikeId]=FFinishSpec{};
             if(bCastReview){
-                Bike.RiderChoice=K==13?Bike.BikeId:(K==17||K==19)?1:K==18||K==16||K==2?2:0;
+                int32 Forced=-1;
+                FParse::Value(FCommandLine::Get(),TEXT("MatrixRider="),Forced);
+                Bike.RiderChoice=Forced>=0&&Forced<3?Forced:K==13?Bike.BikeId:(K==17||K==19)?1:K==18||K==16||K==2?2:0;
                 if(!Bike.LoadRider(Bike.RiderChoice))UE_LOG(LogTemp,Error,TEXT("RIDER_LOAD_FAILED"));
             }
             if(K==14){Bike.Page=ARearlinePawn::Panel::Paint;Shop.Current[Bike.BikeId].Paint[0]=FColor::Red;Shop.Current[Bike.BikeId].Paint[2]=FColor::Green;Shop.Current[Bike.BikeId].Rail=false;}
@@ -132,8 +134,9 @@ TOptional<bool> URearlineQaComponent::BeforeMenu(APlayerController* PC, float De
                 const auto& S=Bike.Simulation.s;
                 for(int Step=0;Step<180;Step++){
                     const double Pitch=S.pitch-.24*rl::dot(S.omega,S.frame().y);
-                    U.forward=Pitch<.85?-1:Pitch>.93?1:0;
-                    U.throttle=Pitch<.91;U.rear=Pitch>.95?.6:0;
+                    const double Goal=Bike.BikeId?.96:.85;
+                    U.forward=Pitch<Goal?-1:Pitch>Goal+.08?1:0;
+                    U.throttle=Pitch<Goal+.06;U.rear=Pitch>Goal+.10?.6:0;
                     U.reach=K==17 || (K==18 && Step>=130);
                     U.releaseLeft=U.reach && K==17;
                     U.releaseRight=U.reach && K==18;
@@ -156,8 +159,9 @@ TOptional<bool> URearlineQaComponent::BeforeMenu(APlayerController* PC, float De
                 for(int Step=0;Step<165;++Step){
                     const auto& Body=Bike.Simulation.s;
                     const double Pitch=Body.pitch-.24*rl::dot(Body.omega,Body.frame().y);
-                    Drag.forward=Pitch<.85?-1:Pitch>.93?1:0;
-                    Drag.throttle=Pitch<.91;Drag.rear=Pitch>.95?.6:0;
+                    const double Goal=Bike.BikeId?.96:.85;
+                    Drag.forward=Pitch<Goal?-1:Pitch>Goal+.08?1:0;
+                    Drag.throttle=Pitch<Goal+.06;Drag.rear=Pitch>Goal+.10?.6:0;
                     Drag.reach=Drag.releaseLeft=Step>=130;
                     Bike.Simulation.advance(1./60,Drag);
                     if(Bike.Simulation.s.palm.reach>=K*.2 && Step>=130)break;

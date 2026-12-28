@@ -19,9 +19,10 @@ struct Scene {
     // Chassis-space IK anchors shared by the procedural and authored rider meshes.
     struct Skeleton {
         Vec hip, chest, shoulder[2], elbow[2], wrist[2], thigh[2], knee[2], ankle[2];
-        Rot wristRotation, shoe[2], headRotation;
+        Rot wristRotation, gripRotation[2], shoe[2], headRotation;
         Vec helmet;
-    } bones;
+    } bones,priorRide;
+    double poseTime=-1;
     bool authoredRider=false;
     Mesh parts[PartCount];
     Basis frame[PartCount];

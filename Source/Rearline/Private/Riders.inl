@@ -32,6 +32,7 @@ bool ARearlinePawn::LoadRider(int32 Choice){
     }else SkinData.Reset();
     Parts[rl::Rider]->ClearAllMeshSections();
     LoadedRider=Choice;
+    Simulation.avatar=Choice;
     SelectWalkerBody();
     UE_LOG(LogTemp,Display,TEXT("RIDER_SELECTED id=%d"),Choice);
     return true;
@@ -122,6 +123,26 @@ void ARearlinePawn::PoseRider(){
                     const double T=Hand?smooth((R[2]-.87)/.23):smooth((R[0]-.10)/.06);
                     Point=lerp(Point,Pivot+Turn*(Point-Pivot),T);
                     Direction=lerp(Direction,Turn*Direction,T);
+                }
+                if((Id==3||Id==8)&&R[2]>.9&&Alpha<1){
+                    // Wrap distal hand vertices around the bar in grip space.
+                    // RUV2 has no separate phalanges. Preserve the wrist seam.
+                    int SideIndex=Id==8;
+                    double hold=(1.-Simulation.s.posture.released[SideIndex])*(1.-Alpha)*
+                                (1.-smooth(Simulation.s.fall.age/.24));
+                    Vec center=B.wrist[SideIndex];
+                    Rot grip=B.gripRotation[SideIndex];
+                    Vec p=grip.inverse()*(Point-center);
+                    double fraction=smooth((R[2]-.9)/.45)*hold;
+                    constexpr double Radius=.018;
+                    double angle=clamp((R[2]-1.)*F.z.len()/Radius,0.,pi);
+                    Vec radial={std::sin(angle),0,std::cos(angle)};
+                    double lever=SideIndex?Simulation.s.input.front:(Simulation.bike().cvt?Simulation.s.input.rear:double(Simulation.s.input.clutch));
+                    double leverFinger=std::max(0.,1.-std::abs(p.y)/Radius)*lever;
+                    Vec curved=radial*(Radius+std::abs(R[0])*.5)+Y*p.y;
+                    curved.x+=leverFinger*Radius;
+                    Point=lerp(Point,center+grip*curved,fraction);
+                    Direction=lerp(Direction,grip*radial,fraction);
                 }
                 P+=Point*W;
                 N+=Direction*W;

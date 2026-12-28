@@ -1,4 +1,4 @@
-#include "Ride.h"
+#include "RideContacts.h"
 
 namespace rl {
 namespace {
@@ -52,6 +52,31 @@ Vec inertia(const Spec& b,Vec r) {
     return b.chassisInertia
         +Vec{dr.y*dr.y+dr.z*dr.z,dr.x*dr.x+dr.z*dr.z,dr.y*dr.y+dr.x*dr.x}*m;
 }
+// Rider spread around its own centroid. Lump both legs
+// and arms at segment midpoints, retaining the first moment in center().
+Vec spread(const Posture& p,const Spec& b,const Anatomy& body){
+    Vec mean{},second{};
+    auto add=[&](Vec q,double mass){
+        mean+=q*mass;
+        second+=Vec{q.y*q.y+q.z*q.z,q.x*q.x+q.z*q.z,q.x*q.x+q.y*q.y}*mass;
+    };
+    add((p.hip+p.shoulder)*.5,.60);
+    for(int i:{0,1}){
+        const double side=i?1.:-1.;
+        Vec hip=p.hip+Y*(body.pelvis*side);
+        Vec foot=p.foot[i];
+        Vec knee=hinge(hip,foot,body.thigh,body.shin,{1,side*body.pelvis/body.thigh,0},4*deg,156*deg);
+        knee=lerp(knee,p.knee[i],p.fixedKnee[i]);
+        add((hip+knee)*.5,.10);
+        add((knee+foot)*.5,.05);
+        add((p.shoulder+handleGrip(b,i?1.:-1.))*.5,.05);
+    }
+    const auto& q=mean;
+    return (second-Vec{q.y*q.y+q.z*q.z,q.x*q.x+q.z*q.z,q.x*q.x+q.y*q.y})*riderMass;
+}
+Vec wheelMomentum(const State& state,const Spec& b){
+    return Y*(b.inertia[0]*state.wheel[0].spin)+(Rot::axis(Z,state.steer)*Y)*(b.inertia[1]*state.wheel[1].spin);
+}
 // Compact rigid rider with independent momentum and ground contacts after release.
 void integrateFall(const Ride& ride,RiderFall& a,double dt){
     a.age+=dt;
@@ -80,6 +105,12 @@ void integrateFall(const Ride& ride,RiderFall& a,double dt){
     a.rotation=(Rot::axis(a.omega.unit(),a.omega.len()*dt)*a.rotation).unit();
 }
 }
+const Bodywork& bodywork(int id){
+    static constexpr Bodywork surfaces[]={
+#include "SurfaceSamples.inl"
+    };
+    return surfaces[std::clamp(id,0,2)];
+}
 const Spec& spec(int index) { return machines[index>=0 && index<3 ? index:0]; }
 Vec hub(const Spec& b,int i,double c) {
     return i==0 ? Vec{.075*c,0,b.rearR+c} : Vec{b.base-.29*c,0,b.frontR+c};
@@ -98,8 +129,9 @@ void Ride::reset(int id) {
     s=State{};
     s.record=keep;
     const auto& b=bike();
-    s.posture=postureFor(b,{});
+    s.poseDriver=s.posture=postureFor(b,{});
     s.rider=b.seatedMass;
+    s.principal=inertia(b,s.rider);
     s.cg=center(b,s.rider);
     double drop[2]{};
     for(int i=0;i<2;++i){
@@ -174,7 +206,7 @@ void Ride::powertrain(double& torque) {
         const double winding=std::abs(s.circle);
         const double normal=mix(b.cvt?.545:.66,b.pullLoad,pull);
         const double load=mix(normal,.07+.22*pull,smooth((s.pitch-b.liftPitch)/.67));
-        const double budget=std::max(0.,load+(b.cvt?.06:.15)*winding*pull-b.riseLoss*rise-.48*sat(s.input.forward));
+        const double budget=std::max(0.,load+(b.cvt?.06:.15)*winding*pull*(1.-s.posture.circlePose*smooth((s.pitch+rise*.18-b.liftPitch)/.67))-b.riseLoss*rise-.48*sat(s.input.forward));
         const double capNm=(b.mass+riderMass)*gravity*b.rearR*budget*s.input.throttle/(s.ratio*.935);
         coupling=std::min(coupling,capNm);
         if(coupling==capNm && rpm>(b.cvt?5750.:4100.))drive=std::min(drive,coupling+loss);
@@ -187,7 +219,12 @@ void Ride::powertrain(double& torque) {
     s.engine=std::max(0.,s.engine+dt*(drive+idle-loss-coupling)/b.engineI);
     torque=coupling*s.ratio*.935;
 }
+Vec State::angularMomentum(const Spec& b)const{
+    const Vec w=rotation.inverse()*omega;
+    return rotation*(Vec{principal.x*w.x,principal.y*w.y,principal.z*w.z}+wheelMomentum(*this,b));
+}
 void Ride::step(const Input& target) {
+    const Vec initialMomentum=s.angularMomentum(bike());
     const auto& b=bike();
     const double m=b.mass+(s.detached()?0:riderMass);
     auto& in=s.input;
@@ -201,10 +238,13 @@ void Ride::step(const Input& target) {
     if(std::abs(direction)>.35)s.support=direction<0?1.:-1.;
     // Keep the crossing boots and the pelvis in phase, including full reversals.
     const double loaded=u.stance==Stance::Outrigger?s.support:0.;
-    double poseRate=u.stance==Stance::Hop && s.posture.rack>.94?36.:7.4;
+    double poseRate=u.stance==Stance::Hop && (s.posture.hip-b.top).z>.60?36.:4.8;
     if(u.stance==Stance::Outrigger || std::abs(s.hang)>.001)
         poseRate=std::min(poseRate,2.45/std::max(.01,std::abs(loaded-s.hang)));
-    s.hang=chase(s.hang,loaded,poseRate,dt);
+    // Two identical first-order stages form a critically damped response.
+    const double response=1-std::exp(-2*poseRate*dt);
+    s.supportDriver=mix(s.supportDriver,loaded,response);
+    s.hang=mix(s.hang,s.supportDriver,response);
     in.stance=u.stance;
     auto& palm=s.palm;
     const bool single=u.releaseLeft!=u.releaseRight;
@@ -227,7 +267,8 @@ void Ride::step(const Input& target) {
     }
     in.releaseLeft=u.releaseLeft;
     in.releaseRight=u.releaseRight;
-    blendPosture(s.posture,postureFor(b,u,s.phase,s.support,s.lean),1-std::exp(-poseRate*dt));
+    blendPosture(s.poseDriver,postureFor(b,u,s.phase,s.support,s.lean),response);
+    blendPosture(s.posture,s.poseDriver,response);
     if(palm.reach>0 || u.reach){
         s.posture.released[0]=palm.side<0?release:0.;
         s.posture.released[1]=palm.side>0?release:0.;
@@ -310,14 +351,20 @@ void Ride::step(const Input& target) {
     Vec moment{};
     auto apply=[&](Vec p,Vec F) { force+=F; moment+=cross(p-s.pos,F); };
     auto velocity=[&](Vec p) { return s.velocity+cross(s.omega,p-s.pos)-f.dir(localRate); };
-    const Vec J=inertia(b,s.detached()?Vec{b.cgX,0,b.cgZ}:s.rider);
+    const Vec J=s.principal=s.detached()?b.chassisInertia:
+        inertia(b,s.rider)+spread(s.posture,b,anatomy(avatar))-spread(postureFor(b,{}),b,anatomy(avatar));
+    Vec internalReaction{};
     // The upper hand is anchored to the rotating bar. The lower palm can
     // slide, but neither an input nor the pose itself guarantees a contact.
     palm.load=palm.slip=0;
     // Regrip from the last reachable body-space pose even if the fork drops quickly.
     if(reach && palm.reach>0&&!s.detached()){
         const double sign=palm.side;
-        const Vec gripLocal=pivot(b)+handleRot(b,s)*(handleGrip(b,-sign)-pivot(b));
+        const Contacts contacts(*this);
+        const auto& body=contacts.body;
+        const double half=body.extendedShoulder();
+        const double reachLimit=span(body.upper,body.fore+body.palm,8*deg);
+        const Vec gripLocal=contacts.grip(-sign);
         const Vec up=s.rotation.inverse()*Z;
         const Vec across=s.rotation.inverse()*cross(Z,cross(f.y,Z).unit());
         const Vec ahead=s.rotation.inverse()*cross(f.y,Z).unit();
@@ -331,12 +378,12 @@ void Ride::step(const Input& target) {
         pad.x=b.palmX;
         pad.y=sign*.085;
         pad.z-=b.palmDrop;
-        const Vec desired=pad+palm.spine*.417-low*.181;
+        const Vec desired=pad+palm.spine*body.back-low*half;
         Vec span=desired-gripLocal;
-        const Vec upper=gripLocal+span.unit()*std::min(.669,span.len());
-        palm.chest=upper+low*.181;
-        const Vec shoulder=palm.chest+low*.181;
-        Vec glove=shoulder+(across*(.005*sign)-up*.99-ahead*(b.cvt?.115:.055)).unit()*(b.cvt?.664:.673);
+        const Vec upper=gripLocal+span.unit()*std::min({.669,reachLimit,span.len()});
+        palm.chest=upper+low*half;
+        const Vec shoulder=palm.chest+low*half;
+        Vec glove=shoulder+(across*(.005*sign)-up*.99-ahead*(b.cvt?.115:.055)).unit()*std::min(reachLimit,b.cvt?.664:.673);
         Vec patch=f.at(glove)-Z*.079;
         const Surface handHit=surfaceAt(patch.x,patch.y,patch.z);
         const double depth=handHit.z-patch.z;
@@ -411,7 +458,10 @@ void Ride::step(const Input& target) {
         Vec p=top+travel*newC;
         if(i)frontPatch=p;
         w.gap=newC*travelNormal-depth;
+        const bool wasLoaded=w.contact();
         w.load=std::max(0.,-w.gap*kt);
+        w.strikeSpeed=!wasLoaded&&w.contact()?std::max(0.,-dot(velocity(p),normal)):0.;
+        w.bottomed=w.contact()&&newC>=b.travel[i];
         Vec v=velocity(p)+travel*rate;
         double vx=dot(v,forward), vy=dot(v,lateral);
         double brake=i?in.front:in.rear;
@@ -471,9 +521,10 @@ void Ride::step(const Input& target) {
         w.spin=freeSpin;
         w.angle=std::remainder(w.angle+w.spin*dt,2*pi);
         // Subtract the wheel's changing angular momentum from the chassis.
-        moment-=axle*(I*(w.spin-oldSpin)/dt)+cross(s.omega,axle)*(I*w.spin);
+        internalReaction-=axle*(I*(w.spin-oldSpin)/dt)+cross(s.omega,axle)*(I*w.spin);
     }
     const auto& tyre=s.wheel[0];
+    moment+=internalReaction;
     const double heat=s.burnout?smooth((tyre.spin*b.rearR-speed-2.)/13.)*sat(tyre.load/(m*gravity*.31)):0.;
     s.smoke=chase(s.smoke,heat,heat>s.smoke?5.:9.,dt);
     s.bump=chase(s.bump,bump,20,dt);
@@ -640,6 +691,12 @@ void Ride::step(const Input& target) {
     s.omega+=alpha*dt;
     double omega=s.omega.len();
     s.rotation=(Rot::axis(s.omega.unit(),omega*dt)*s.rotation).unit();
+    if(!s.detached() && !s.crashed && !s.wheel[0].load && !s.wheel[1].load){
+        // Only external angular impulse changes total momentum in free flight.
+        const Vec total=initialMomentum+(moment-internalReaction)*dt;
+        const Vec chassis=s.rotation.inverse()*total-wheelMomentum(s,b);
+        s.omega=s.rotation*Vec{chassis.x/J.x,chassis.y/J.y,chassis.z/J.z};
+    }
     auto& a=s.fall;
     s.stoppie=!s.crashed && s.wheel[1].contact() && s.wheel[0].gap>(s.stoppie?.012:.045) && f.x.z<-.055;
     if(s.stoppie){
