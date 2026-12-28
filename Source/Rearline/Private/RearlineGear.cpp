@@ -1,6 +1,60 @@
 #include "RearlinePawn.h"
 #include "RearlinePresentation.h"
 #include "ProceduralMeshComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+
+void ARearlinePawn::ApplyWalkerAnimation()
+{
+    // Walk owns the saddle transition, crouch and ground contacts. Transfer the
+    // evaluated animation's limb directions without copying Manny's proportions.
+    const double Weight=rl::smooth((Walker.blend-.8)/.2)*(1.-Walker.crouchBlend);
+    if(Weight<=0.)return;
+    static const FName Joints[2][6]={
+        {TEXT("upperarm_l"),TEXT("lowerarm_l"),TEXT("hand_l"),TEXT("thigh_l"),TEXT("calf_l"),TEXT("foot_l")},
+        {TEXT("upperarm_r"),TEXT("lowerarm_r"),TEXT("hand_r"),TEXT("thigh_r"),TEXT("calf_r"),TEXT("foot_r")}
+    };
+    const auto& PoseTransforms=WalkerMesh->GetComponentSpaceTransforms();
+    const auto& Root=Geometry.frame[rl::Rider];
+    auto& Body=Geometry.bones;
+    auto Animated=Body;
+    for(int Side=0;Side<2;++Side){
+        rl::Vec Joint[6];
+        for(int I=0;I<6;++I){
+            const int32 Index=WalkerMesh->GetBoneIndex(Joints[Side][I]);
+            if(!PoseTransforms.IsValidIndex(Index))return;
+            const FVector Offset=WalkerMesh->GetComponentTransform().TransformVectorNoScale(
+                PoseTransforms[Index].GetTranslation());
+            const rl::Vec World{Offset.X,Offset.Y,Offset.Z};
+            Joint[I]={rl::dot(World,Root.x),rl::dot(World,Root.y),rl::dot(World,Root.z)};
+        }
+        auto Limb=[&](rl::Vec Start,rl::Vec OldDirection,int I,double Length){
+            const auto Axis=rl::lerp(OldDirection.unit(),(Joint[I+1]-Joint[I]).unit(),Weight);
+            return Start+Axis.unit()*Length;
+        };
+        Animated.elbow[Side]=Limb(Body.shoulder[Side],Body.elbow[Side]-Body.shoulder[Side],0,.317);
+        Animated.wrist[Side]=Limb(Animated.elbow[Side],Body.wrist[Side]-Body.elbow[Side],1,.351);
+        Animated.knee[Side]=Limb(Body.thigh[Side],Body.knee[Side]-Body.thigh[Side],3,.410);
+        Animated.ankle[Side]=Limb(Animated.knee[Side],Body.ankle[Side]-Body.knee[Side],4,.408);
+    }
+    // Align the supporting foot to the walk solver, preserving airborne height.
+    const auto Up=Simulation.s.rotation.inverse()*rl::Z;
+    auto Lowest=[&](const rl::Scene::Skeleton& S){
+        return FMath::Min(rl::dot(S.ankle[0],Up),rl::dot(S.ankle[1],Up));
+    };
+    const auto Shift=Up*((Lowest(Body)-Lowest(Animated))*Weight);
+    Animated.hip+=Shift;
+    Animated.chest+=Shift;
+    Animated.helmet+=Shift;
+    for(int Side=0;Side<2;++Side){
+        Animated.shoulder[Side]+=Shift;
+        Animated.elbow[Side]+=Shift;
+        Animated.wrist[Side]+=Shift;
+        Animated.thigh[Side]+=Shift;
+        Animated.knee[Side]+=Shift;
+        Animated.ankle[Side]+=Shift;
+    }
+    Body=Animated;
+}
 
 void ARearlinePawn::SetupGear()
 {

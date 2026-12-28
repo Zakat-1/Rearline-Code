@@ -86,6 +86,9 @@ ARearlinePawn::ARearlinePawn()
 void ARearlinePawn::BeginPlay()
 {
     Super::BeginPlay();
+    // The animation blueprint drives the rider's joints. Its preview mesh is never a skin.
+    WalkerMesh->SetHiddenInGame(true);
+    WalkerMesh->SetVisibility(false);
     // Both track instances and contact effects use absolute simulation coordinates.
     SetActorTransform(FTransform::Identity);
     Simulation.assist = rl::Assist::Sport;
@@ -313,11 +316,8 @@ void ARearlinePawn::Pose(float DeltaSeconds)
         Parts[Index]->SetWorldLocationAndRotation(ToEngine(F.p)*100.0,
             FRotationMatrix::MakeFromXZ(ToEngine(F.x),ToEngine(F.z)).ToQuat());
     }
-    const bool bUseSkeletalWalker = Walker.active() && Walker.blend >= 0.99 &&
-        WalkerMesh && WalkerMesh->GetSkeletalMeshAsset() != nullptr;
-    if (WalkerMesh) WalkerMesh->SetVisibility(bUseSkeletalWalker);
-    Parts[rl::Rider]->SetVisibility(!bUseSkeletalWalker && !View.inspect);
-    Parts[rl::Helmet]->SetVisibility(!bUseSkeletalWalker && !View.inspect && (View.mode!=1 || Simulation.s.crashed));
+    Parts[rl::Rider]->SetVisibility(!View.inspect);
+    Parts[rl::Helmet]->SetVisibility(!View.inspect && (View.mode!=1 || Simulation.s.crashed));
     View.fov=FieldOfView;
     View.horizon=HorizonStability;
     CameraState=View.update(Simulation,Geometry,DeltaSeconds);
@@ -331,16 +331,21 @@ void ARearlinePawn::Pose(float DeltaSeconds)
                 CameraState.eye=rl::lerp(CameraState.target,CameraState.eye,FMath::Max(.05f,Hit.Time-.015f));
         }
     }
-    if (bUseSkeletalWalker)
+    WalkerMesh->VisibilityBasedAnimTickOption = Walker.active()
+        ? EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones
+        : EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
+    if (Walker.active() && WalkerMesh->GetSkeletalMeshAsset())
     {
-        for (auto& Piece : Gear) Piece->SetVisibility(false);
         WalkerMesh->SetWorldLocationAndRotation(
             FVector(Walker.pos.x * 100., Walker.pos.y * 100., (Walker.pos.z + Walker.height) * 100. + WalkerMeshZOffset),
             FRotator(0., FMath::RadiansToDegrees(Walker.facingYaw) + WalkerMeshYawOffset, 0.));
         if (auto* Anim = Cast<URearlineWalkerAnimInstance>(WalkerMesh->GetAnimInstance()))
+        {
             Anim->SyncFromWalk(Walker, DeltaSeconds);
+            ApplyWalkerAnimation();
+        }
     }
-    else if(LoadedRider){
+    if(LoadedRider){
         for(auto& Piece:Gear)Piece->SetVisibility(false);
         if(!View.inspect)PoseRider();
     }else if(Geometry.authoredRider)UpdateGear();

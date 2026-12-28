@@ -116,6 +116,7 @@ private:
     void PoseRider();
     void SetupGear();
     void UpdateGear();
+    void ApplyWalkerAnimation();
     bool bDetailedScooter = false;
     TArray<FVector> UpdatePositions;
     TArray<FVector> UpdateNormals;

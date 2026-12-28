@@ -5,6 +5,9 @@
 #include "RearlineAudioComponent.h"
 #include "RearlineVfxComponent.h"
 #include "RearlinePresentation.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Animation/AnimInstance.h"
+#include "ProceduralMeshComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "Camera/CameraTypes.h"
 #include "UnrealClient.h"
@@ -39,7 +42,7 @@ TOptional<bool> URearlineQaComponent::BeforeMenu(APlayerController* PC, float De
         if(!F){
             Bike.BikeId=Test<48?Test/16:(Test-48)/4;Shop.Current[Bike.BikeId]=FFinishSpec{};
             if(bCastReview){
-                Bike.RiderChoice=(K==17||K==19||K==13)?1:K==18||K==16||K==2?2:0;
+                Bike.RiderChoice=K==13?Bike.BikeId:(K==17||K==19)?1:K==18||K==16||K==2?2:0;
                 if(!Bike.LoadRider(Bike.RiderChoice))UE_LOG(LogTemp,Error,TEXT("RIDER_LOAD_FAILED"));
             }
             if(K==14){Bike.Page=ARearlinePawn::Panel::Paint;Shop.Current[Bike.BikeId].Paint[0]=FColor::Red;Shop.Current[Bike.BikeId].Paint[2]=FColor::Green;Shop.Current[Bike.BikeId].Rail=false;}
@@ -123,6 +126,13 @@ TOptional<bool> URearlineQaComponent::BeforeMenu(APlayerController* PC, float De
         }
         Bike.Pose(DeltaSeconds);
         if(F==13){
+            if(K==13){
+                const bool bVisible=Bike.LoadedRider
+                    ? Bike.Parts[rl::Rider]->IsVisible() && Bike.Parts[rl::Rider]->GetNumSections()>0
+                    : !Bike.Gear.IsEmpty() && Bike.Gear[0]->IsVisible();
+                UE_LOG(LogTemp,Display,TEXT("WALKER_QA rider=%d visible=%d mannequin=%d anim=%s"),
+                    Bike.LoadedRider,bVisible,Bike.WalkerMesh->IsVisible(),*GetNameSafe(Bike.WalkerMesh->GetAnimInstance()));
+            }
             UE_LOG(LogTemp,Display,TEXT("WORKSHOT %d model=%d stance=%d crashed=%d"),Test,Bike.BikeId,K,Bike.Simulation.s.crashed);
             FScreenshotRequest::RequestScreenshot(false);
         }
