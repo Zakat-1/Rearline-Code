@@ -19,6 +19,8 @@ public:
     void AfterPose();
     void ApplyCamera(FMinimalViewInfo& OutResult) const;
 private:
+    int32 MountFrame=-1;
+    void ReviewMount(APlayerController* PC);
     int32 Audit=-1, DriveFrame=-1, ReviewFrame=-1;
     bool bCastReview=false, bDragReview=false;
     int32 TestFrame = -1;

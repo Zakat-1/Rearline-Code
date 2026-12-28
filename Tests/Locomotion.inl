@@ -36,7 +36,23 @@ void testLocomotion(int id){
             seen[int(w.state)]=true;
             g.pose(r,true); cam=Camera{}; w.pose(r,g,cam);
             assert(std::isfinite(cam.eye.len()+cam.target.len()+g.bones.hip.len()));
-            if(w.blend<1)return;
+            if(w.blend<1){
+                // Check the crossing leg in chassis space on both sides, in both directions.
+                const auto& b=g.bones;
+                const int j=w.side<0?1:0;
+                constexpr double tail[]={.83,1.07,.97};
+                if(w.blend>.23 && w.blend<.87){
+                    for(int i=0;i<=10;++i){
+                        const Vec p=lerp(b.knee[j],b.ankle[j],i*.1);
+                        if(std::abs(p.y)<.22)assert(p.z>tail[id]+.06);
+                    }
+                    for(double x:{-.07,.17}){
+                        const Vec sole=b.ankle[j]+b.shoe[j]*Vec{x,0,-.085};
+                        if(std::abs(sole.y)<.22)assert(sole.z>tail[id]);
+                    }
+                }
+                return;
+            }
             for(int j:{0,1}){
                 const auto& b=g.bones;
                 assert((b.thigh[j]-b.knee[j]).len()<.44 && (b.knee[j]-b.ankle[j]).len()<.44);

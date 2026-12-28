@@ -7,7 +7,7 @@ void ARearlinePawn::ApplyWalkerAnimation()
 {
     // Walk owns the saddle transition, crouch and ground contacts. Transfer the
     // evaluated animation's limb directions without copying Manny's proportions.
-    const double Weight=rl::smooth((Walker.blend-.8)/.2)*(1.-Walker.crouchBlend);
+    const double Weight=rl::smooth((Walker.blend-.88)/.12)*(1.-Walker.crouchBlend);
     if(Weight<=0.)return;
     static const FName Joints[2][6]={
         {TEXT("upperarm_l"),TEXT("lowerarm_l"),TEXT("hand_l"),TEXT("thigh_l"),TEXT("calf_l"),TEXT("foot_l")},

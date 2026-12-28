@@ -18,6 +18,7 @@
 void URearlineQaComponent::Configure()
 {
     auto& Bike = *CastChecked<ARearlinePawn>(GetOwner());
+    if(FParse::Param(FCommandLine::Get(),TEXT("MountReview"))){ MountFrame=0;Bike.bHideInstruments=true; }
     if(FParse::Param(FCommandLine::Get(),TEXT("WorkshopReview"))){ Audit=0;Bike.bHideInstruments=true; }
     if(FParse::Param(FCommandLine::Get(),TEXT("CircleReview"))) DriveFrame=1000;
     if(FParse::Param(FCommandLine::Get(),TEXT("DriveReview"))) DriveFrame=0;
@@ -31,8 +32,37 @@ void URearlineQaComponent::Configure()
     bDragReview=FParse::Param(FCommandLine::Get(),TEXT("DragReview"));
 }
 
+void URearlineQaComponent::ReviewMount(APlayerController* PC)
+{
+    auto& Bike=*CastChecked<ARearlinePawn>(GetOwner());
+    constexpr int Frames=246;
+    const int Case=MountFrame/Frames, F=MountFrame++%Frames;
+    if(Case>=9){UKismetSystemLibrary::QuitGame(this,PC,EQuitPreference::Quit,false);return;}
+    auto& W=Bike.Walker;
+    if(F==0){
+        Bike.BikeId=Case%3;
+        Bike.RiderChoice=Case/3;
+        if(!Bike.LoadRider(Bike.RiderChoice))UE_LOG(LogTemp,Error,TEXT("RIDER_LOAD_FAILED"));
+        Bike.RestartRide(!Bike.BikeId);
+        Bike.Simulation.advance(1.46,rl::Input{});
+        W.toggle(Bike.Simulation);
+    }
+    if(F==120)W.toggle(Bike.Simulation);
+    const double Before=W.blend;
+    W.step(Bike.Simulation,1./60.,0,0,0,false,false);
+    Bike.Pose(1.f/60.f);
+    for(double Mark:{.29,.50,.71}){
+        if((Before<Mark && W.blend>=Mark)||(Before>Mark && W.blend<=Mark)){
+            UE_LOG(LogTemp,Display,TEXT("MOUNT_QA bike=%d rider=%d out=%d blend=%.3f"),Bike.BikeId,Bike.LoadedRider,W.out,W.blend);
+            FScreenshotRequest::RequestScreenshot(false);
+        }
+    }
+    if(F==Frames-1 && W.active())UE_LOG(LogTemp,Error,TEXT("MOUNT_INCOMPLETE"));
+}
+
 TOptional<bool> URearlineQaComponent::BeforeMenu(APlayerController* PC, float DeltaSeconds)
 {
+    if(MountFrame>=0){ReviewMount(PC);return true;}
     auto& Bike = *CastChecked<ARearlinePawn>(GetOwner());
     auto& Shop=Bike.Workshop->State();
     if(Audit>=0){
@@ -100,7 +130,8 @@ TOptional<bool> URearlineQaComponent::BeforeMenu(APlayerController* PC, float De
             }
             if(K==13){
                 Bike.Walker.toggle(Bike.Simulation);
-                for(int I=0;I<110;++I)Bike.Walker.step(Bike.Simulation,1./60.,1,0,0,Bike.BikeId>0,Bike.BikeId==2 && I==82);
+                const int Extra=FMath::RoundToInt(60.*(rl::Walk::transferTime(Bike.BikeId)-(Bike.BikeId?1.05:.97)));
+                for(int I=-Extra;I<110;++I)Bike.Walker.step(Bike.Simulation,1./60.,1,0,0,Bike.BikeId>0,Bike.BikeId==2 && I==82);
                 Bike.Walker.camYaw=Bike.Walker.yaw-=1.29;
             }
             if(K==15){
@@ -306,6 +337,13 @@ void URearlineQaComponent::AfterPose()
 void URearlineQaComponent::ApplyCamera(FMinimalViewInfo& OutResult) const
 {
     auto& Bike = *CastChecked<ARearlinePawn>(GetOwner());
+    if(MountFrame>=0){
+        const auto& Root=Bike.Geometry.frame[rl::Chassis];
+        const double Side=Bike.Walker.out?-1.:1.;
+        OutResult.Location=ToEngine(Root.at({-1.42,Side*3.1,1.67}))*100.;
+        OutResult.Rotation=(ToEngine(Root.at({.43,-.14,.91}))*100.-OutResult.Location).Rotation();
+        OutResult.FOV=56.f;
+    }
     if(StudioFrame>=0)
     {
         struct FInspection { rl::Vec Eye, Aim; float Fov; };

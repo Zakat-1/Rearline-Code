@@ -160,13 +160,16 @@ struct Walk {
         return p;
     }
 
+    static double transferTime(int id){return id==0?1.48:id==1?1.68:1.58;}
+
     void advance(const Ride& r,double h,Vec input,bool fast,bool sprint){
         clock+=h;timer+=h;
         crouchBlend=chase(crouchBlend,isCrouched?1.:0.,15,h);
         if(state==State::Dismount||state==State::Mount){
             const double before=blend;
-            blend=approach(blend,out?1.:0.,h/(r.vehicle==0?.97:1.05));
-            if(before<.78&&blend>=.78)events|=side<0?1:2;
+            blend=approach(blend,out?1.:0.,h/transferTime(r.vehicle));
+            if(before<.80&&blend>=.80)events|=side<0?1:2;
+            if(before<.94&&blend>=.94)events|=side<0?2:1;
             if(blend==1||blend==0)enter(State::Idle);
             return;
         }
@@ -179,7 +182,8 @@ struct Walk {
         if(state==State::Approach && timer>2.5){
             out=true;enter(State::Idle);return;
         }
-        if(state==State::Approach&&intent.len()<.03&&speed<.1&&std::abs(angle(facingYaw-r.s.heading))<.055){
+        if(state==State::Approach&&intent.len()<.03&&speed<.1&&foot[0].planted&&foot[1].planted&&
+           std::abs(angle(facingYaw-r.s.heading))<.055){
             vel={};enter(State::Mount);return;
         }
         double desiredYaw=boarding&&intent.len()<.15?r.s.heading:
@@ -300,9 +304,82 @@ struct Walk {
         Vec axis=(b-a).unit();
         return (a+b)*.5+(pole-axis*dot(axis,pole)).unit()*std::sqrt(std::max(.0,len*len-.25*(a-b).norm2()));
     }
+    // One reversible motion in chassis coordinates. The support leg stays on
+    // the deck/peg until the other boot is safely above the rear bodywork.
+    void transfer(int id,const Scene::Skeleton& seat,Scene::Skeleton& b)const{
+        struct Clearance { double pelvis, outside, heel, behind; };
+        // Metres, measured from the chassis origin (S-01, YZ450F, MT-09).
+        static constexpr Clearance path[]={{1.085,.405,1.055,.66},{1.215,.39,1.275,.70},{1.115,.435,1.192,.70}};
+        const auto& c=path[id];
+        auto phaseAt=[&](double start,double end){return smooth((blend-start)/(end-start));};
+        const double rise=phaseAt(.03,.34), settle=phaseAt(.54,.82);
+        const double balance=phaseAt(.03,.29)*(1.-phaseAt(.56,.94));
+        const double travel=.32*phaseAt(.14,.55)+.68*phaseAt(.45,.94);
+        Vec pelvis=lerp(seat.hip,b.hip,travel);
+        pelvis.z=mix(mix(seat.hip.z,c.pelvis,rise),b.hip.z,settle)-.036*phaseAt(.72,.81)*(1.-phaseAt(.81,.98));
+        const Vec shift=pelvis-b.hip;
+        // Lean onto the bars before leaving the seat, then let go one hand at a time.
+        const Vec lean=Vec{.134,-side*.046,-.074}*balance;
+        b.hip=pelvis;
+        b.chest+=shift+lean;
+        b.helmet+=shift+lean*1.23;
+        for(int j:{0,1}){
+            const double sign=j?1.:-1.;
+            const bool over=sign!=side;
+            b.thigh[j]+=shift;
+            b.shoulder[j]+=shift+lean;
+            const Vec landing=b.ankle[j];
+            Vec peg=seat.ankle[j];
+            if(id){
+                const double push=phaseAt(0,.15);
+                peg.y=mix(peg.y,sign*(id==1?.215:.274),push);
+                peg.z+=push*(id==1?.083:.064);
+            }
+            Vec boot,pole;
+            if(over){
+                const double up=phaseAt(.15,.435),crossing=phaseAt(.31,.71),down=phaseAt(.585,.94);
+                const double arc=phaseAt(.16,.49)*(1.-phaseAt(.62,.95));
+                boot.x=mix(peg.x,seat.hip.x-c.behind,arc)+(landing.x-peg.x)*down;
+                boot.y=sign*mix(std::abs(peg.y),c.outside,phaseAt(.055,.235));
+                boot.y=mix(boot.y,landing.y,crossing);
+                boot.z=mix(mix(peg.z,c.heel,up),landing.z,down);
+                // Open the knee as the heel passes the tail. Limit reach before
+                // solving the hinge so it can never flip through full extension.
+                const Vec delta=boot-b.thigh[j];
+                const double reach=phaseAt(.28,.48)*(1.-phaseAt(.60,.71));
+                const double length=mix(delta.len(),.797,reach);
+                boot=b.thigh[j]+delta.unit()*std::min(length,.811);
+                const double bend=phaseAt(.13,.41);
+                const double open=(.36+.84*phaseAt(.04,.25))*(1.-phaseAt(.36,.58));
+                pole={1.-bend,sign*open,bend};
+                // Rotate the bend plane around the trailing leg, never through its axis.
+                pole=lerp(pole,Y*side,phaseAt(.44,.61));
+                pole=lerp(pole,cross(delta,Y).unit(),phaseAt(.615,.795));
+                pole=lerp(pole,X,phaseAt(.81,.955));
+                b.shoe[j]=b.shoe[j]*Rot::axis(Y,.36*arc);
+            }else{
+                const double reach=phaseAt(.435,.80);
+                boot=lerp(peg,landing,reach);
+                boot.y=mix(peg.y,landing.y,phaseAt(.405,.765));
+                boot.z=mix(peg.z,landing.z,phaseAt(.55,.80))+.07*4*reach*(1.-reach);
+                pole={1,sign*(.36+.56*phaseAt(.54,.72)*(1.-phaseAt(.8,.96))),.02};
+            }
+            b.ankle[j]=boot;
+            const auto knee=joint(b.thigh[j],boot,pole,.410);
+            b.knee[j]=lerp(lerp(seat.knee[j],knee,phaseAt(0,.12)),b.knee[j],phaseAt(.94,1.));
+            const double release=over?phaseAt(.26,.77):phaseAt(.56,.97);
+            b.wrist[j]=lerp(seat.wrist[j],b.wrist[j],release);
+            b.wrist[j].z=mix(seat.wrist[j].z,b.wrist[j].z,phaseAt(over?.51:.63,over?.77:.97))
+                +.07*4*release*(1.-release);
+            const Vec elbow=joint(b.shoulder[j],b.wrist[j],{-.32,sign*.65,-1},.33);
+            b.elbow[j]=lerp(b.elbow[j],elbow,phaseAt(0,.15)*(1.-phaseAt(.80,1.)));
+        }
+    }
+
     void pose(const Ride& r,Scene& scene,Camera& cam)const{
         auto& b=scene.bones;
-        const double a=smooth(blend),lift=4*a*(1-a);
+        const double a=smooth(blend);
+        const auto seat=b;
         const Rot facing=Rot::axis(Z,facingYaw),inv=r.s.rotation.inverse();
         auto local=[&](Vec p){return inv*(p-r.s.frame().p);};
         auto blendRot=[&](Rot from,Rot to){
@@ -333,10 +410,9 @@ struct Walk {
         Vec across=Rot::axis(Z,chestYaw)*right;
         Vec spine=(Z+forward*(.081+.22*run+2.7*thrust+1.6*drop+.32*crouchBlend)+right*(lean*2.)).unit();
         Vec chest=hip+spine*.415;
-        Vec up=inv*Z*((r.vehicle==1?.215:.164)*lift);
-        b.hip=lerp(b.hip,local(hip),a)+up;
-        b.chest=lerp(b.chest,local(chest),a)+up;
-        b.helmet=lerp(b.helmet,local(chest+forward*.047+spine*.082+Z*.16),a)+up;
+        b.hip=lerp(b.hip,local(hip),a);
+        b.chest=lerp(b.chest,local(chest),a);
+        b.helmet=lerp(b.helmet,local(chest+forward*.047+spine*.082+Z*.16),a);
         b.headRotation=blendRot(b.headRotation,Rot::axis(Z,facingYaw+.039*pivot)*Rot::axis(Y,.23*drop));
         b.wristRotation=blendRot(b.wristRotation,facing*Rot::axis(Y,1.14));
         for(int j:{0,1}){
@@ -345,36 +421,22 @@ struct Walk {
             Vec thigh=hip+offset[j];
             Vec leg=feet[j]-thigh;
             if(!foot[j].planted&&leg.len()>.817)feet[j]=thigh+leg.unit()*.817;
-            b.thigh[j]=lerp(b.thigh[j],local(thigh),a)+up;
-            // Keep the outside leg high until it clears the saddle. The near
-            // leg takes the weight on the ground first. Reverse to mount.
-            const bool over=sign*side<0;
-            double progress=over?smooth((blend-.08)/.88):smooth(blend/.77);
-            double arch=4*progress*(1-progress);
-            double seatTop=r.vehicle==0?.93:r.vehicle==1?1.12:1.;
-            Vec boot=lerp(b.ankle[j],local(feet[j]),progress);
-            if(over){
-                boot.x-=(r.vehicle==0?.29:.48)*arch;
-                boot.z=mix(boot.z,seatTop+.12,1.-std::pow(1.-arch,3));
-            }else boot+=Vec{0,sign*.096,.092}*arch;
-            b.ankle[j]=boot;
-            Vec pole=inv*(forward+right*(sign*(.095+.58*lift+.15*crouchBlend)));
-            b.knee[j]=lerp(b.knee[j],joint(b.thigh[j],boot,pole,.410),smooth(3.2*blend));
-            auto& f=foot[j];
-            b.shoe[j]=blendRot(b.shoe[j],Rot::axis(Z,f.heading)*Rot::axis(Y,f.tilt+.46*arch)*Rot::axis(X,f.roll));
+            b.thigh[j]=lerp(b.thigh[j],local(thigh),a);
+            b.ankle[j]=local(feet[j]);
+            b.knee[j]=joint(local(thigh),b.ankle[j],inv*(forward+right*(sign*(.095+.15*crouchBlend))),.410);
+            const auto& f=foot[j];
+            b.shoe[j]=blendRot(b.shoe[j],Rot::axis(Z,f.heading)*Rot::axis(Y,f.tilt)*Rot::axis(X,f.roll));
             Vec shoulder=chest+across*(.187*sign)-Z*(.013*sign*wave);
             double pump=mix(swing,(j==lead?1.:-1.)*(.46+.47*flightRun),tuck);
             double arm=(.36+.44*run)*pump+.12+.11*run+1.8*landingDip+.18*crouchBlend-.47*tuck;
             double bend=.31+1.02*run+.58*tuck;
             Vec elbow=shoulder+facing*Vec{-.317*std::sin(arm),.049*sign,-.317*std::cos(arm)};
             Vec hand=elbow+facing*Vec{.351*std::sin(bend-arm),-.016*sign,-.351*std::cos(bend-arm)};
-            b.shoulder[j]=lerp(b.shoulder[j],local(shoulder),a)+up;
-            double release=smooth((blend-(over?.07:.23))/(over?.83:.77));
-            b.wrist[j]=lerp(b.wrist[j],local(hand),release)+up*.38;
-            Vec bendPole=inv*(-forward+right*(.37*sign));
-            Vec mountElbow=joint(b.shoulder[j],b.wrist[j],bendPole,.34);
-            b.elbow[j]=lerp(lerp(b.elbow[j],local(elbow),a)+up,mountElbow,lift);
+            b.shoulder[j]=lerp(b.shoulder[j],local(shoulder),a);
+            b.wrist[j]=local(hand);
+            b.elbow[j]=lerp(b.elbow[j],local(elbow),a);
         }
+        if(blend<1.)transfer(r.vehicle,seat,b);
         Rot orbit=Rot::axis(Z,camYaw);
         Vec aim=smoothed+Z*(1.18+camHeight-.28*crouchBlend)+orbit*Y*.25;
         Vec eye=aim-orbit*X*(3.25*std::cos(camPitch))+Z*(3.25*std::sin(camPitch));
