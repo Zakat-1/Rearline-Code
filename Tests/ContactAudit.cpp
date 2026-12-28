@@ -40,7 +40,7 @@ int main(){
                 }
                 back=std::max(back,std::abs((b.chest-b.hip).len()-profile.back));
             }
-            assert(!open && grip<.002 && arm<.002 && leg<.002 && knee<.002 && back<.002 && foot<.002);
+            assert(bend>30 && !open && grip<.002 && arm<.002 && leg<.002 && knee<.002 && back<.002 && foot<.002);
             printf("%s,%s,%s,%d,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f\n",
                 rider==0?"REARLINE":rider==1?"CJ":"Street",r.bike().name,names[k],dir,open,1000*grip,1000*arm,1000*leg,1000*knee,bend,1000*back,1000*femur,1000*shin,1000*shoulder,1000*foot);
         }

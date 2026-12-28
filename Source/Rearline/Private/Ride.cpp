@@ -77,7 +77,7 @@ Vec spread(const Posture& p,const Spec& b,const Anatomy& body){
 Vec wheelMomentum(const State& state,const Spec& b){
     return Y*(b.inertia[0]*state.wheel[0].spin)+(Rot::axis(Z,state.steer)*Y)*(b.inertia[1]*state.wheel[1].spin);
 }
-// Compact rigid rider with independent momentum and ground contacts after release.
+// Detached torso and constrained limb endpoints, integrated at the vehicle tick.
 void integrateFall(const Ride& ride,RiderFall& a,double dt){
     a.age+=dt;
     Vec force=-Z*(riderMass*gravity), moment{};
@@ -93,11 +93,48 @@ void integrateFall(const Ride& ride,RiderFall& a,double dt){
         force+=reaction;
         moment+=cross(arm,reaction)-a.omega*(n*.018);
     };
-    ground({0,0,.57},.16);
-    ground({0,0,-.08},.16);
-    for(double side:{-1.,1.}){
-        ground({0,.17*side,.29},.14);
-        ground({.31,.16*side,-.66},.12);
+    const auto& body=anatomy(ride.avatar);
+    const Vec pelvis=-Z*.08;
+    const Vec chest=pelvis+Z*body.back;
+    ground(chest+Z*.22,.16);
+    ground(pelvis,.16);
+    // World-space constrained particles. Effective distal masses are already
+    // included in riderMass. Transfer impact, not gravity, to the torso.
+    auto advanceLimb=[&](RiderFall::Limb& limb,Vec local,double shortSpan,double longSpan,double radius,double mass){
+        Vec origin=a.pos+a.rotation*local;
+        Vec prior=limb.end;
+        Vec baseVelocity=a.velocity+cross(a.omega,origin-a.pos);
+        limb.velocity+=(baseVelocity-limb.velocity)*(1.-std::exp(-2.*dt))-Z*(gravity*dt);
+        limb.end+=limb.velocity*dt;
+        for(int pass=0;pass<4;pass++){
+            Vec arm=limb.end-origin;
+            limb.end=origin+arm.unit()*clamp(arm.len(),shortSpan,longSpan);
+            const Surface hit=ride.surfaceAt(limb.end.x,limb.end.y,limb.end.z);
+            double depth=(hit.z-limb.end.z)*hit.normal.z+radius;
+            if(depth<=0)break;
+            limb.end+=hit.normal*depth;
+            Vec slide=limb.end-prior;
+            slide-=hit.normal*dot(slide,hit.normal);
+            limb.end-=slide.unit()*std::min(slide.len(),.59*depth);
+        }
+        Vec corrected=(limb.end-prior)/dt;
+        Vec impulse=(corrected-limb.velocity)*mass;
+        Vec axis=(limb.end-origin).unit();
+        if((limb.end-origin).len()>=longSpan-.001){
+            Vec reaction=-axis*(dot(axis,impulse)/dt);
+            force+=reaction;
+            moment+=cross(origin-a.pos,reaction);
+        }
+        limb.velocity=corrected;
+    };
+    for(int j:{0,1}){
+        double side=j?1.:-1.;
+        Vec shoulder=chest+Y*(body.shoulder*side);
+        ground(shoulder,.12);
+        advanceLimb(a.arms[j],shoulder,span(body.upper,body.fore+body.palm,145*deg),
+            span(body.upper,body.fore+body.palm,15*deg),.065,riderMass*.022);
+        advanceLimb(a.legs[j],pelvis+Y*(body.pelvis*side),span(body.thigh,body.shin,140*deg),
+            span(body.thigh,body.shin,8*deg),body.sole,riderMass*.06);
     }
     a.velocity+=force*(dt/riderMass);
     a.pos+=a.velocity*dt;
@@ -254,14 +291,20 @@ void Ride::step(const Input& target) {
         s.speed>1.8 && std::abs(s.circle)<.25 && std::abs(s.lean)<.40 &&
         s.pitch>(palm.reach>0?.58:.735) && s.pitch<1.32 &&
         (palm.reach>0 || std::abs(dot(s.omega,s.frame().y))<1.35);
-    if(palm.reach==0 && palm.side!=hand){palm.side=hand;palm.ready=0;}
+    if(palm.reach==0 && palm.prepare==0 && palm.side!=hand){palm.side=hand;palm.ready=0;}
+    // A throttle hand comes off progressively to preserve drive through the lift.
+    const bool preselect=u.reach && single && palm.side==hand && u.stance==Stance::Seat &&
+        s.airborneFront && s.wheel[0].contact() && s.speed>1.8 && !s.crashed &&
+        !s.bar.touching && std::abs(s.lean)<.40 && s.pitch>.30 && s.pitch<1.32;
+    palm.prepare=approach(palm.prepare,preselect?1.:0.,dt*(preselect?(palm.side>0&&!b.cvt?1.:3.5):4.));
     const bool returning=palm.reach>0 && palm.ready==0;
     palm.ready=safe && !returning && palm.side==hand?std::min(.09,palm.ready+dt):0.;
     const bool reach=palm.ready>=.085;
     palm.reach=approach(palm.reach,reach?1.:0.,dt*(reach?2.25:2.4));
     const double stretch=smooth(palm.reach);
-    const double release=b.delayedRelease?smooth((palm.reach-.415)/.585):stretch;
-    if(u.reach || palm.reach>0){
+    const double release=std::max(smooth(palm.prepare),palm.side>0&&!b.cvt?smooth((palm.reach-.415)/.585):stretch);
+    palm.recovery=chase(palm.recovery,release,release>palm.recovery?22.:3.,dt);
+    if(u.reach || release>0){
         u.releaseLeft=reach && palm.side<0;
         u.releaseRight=reach && palm.side>0;
     }
@@ -269,7 +312,7 @@ void Ride::step(const Input& target) {
     in.releaseRight=u.releaseRight;
     blendPosture(s.poseDriver,postureFor(b,u,s.phase,s.support,s.lean),response);
     blendPosture(s.posture,s.poseDriver,response);
-    if(palm.reach>0 || u.reach){
+    if(release>0 || u.reach){
         s.posture.released[0]=palm.side<0?release:0.;
         s.posture.released[1]=palm.side>0?release:0.;
     }
@@ -321,7 +364,8 @@ void Ride::step(const Input& target) {
     s.circle=chase(s.circle,intent,6.,dt);
     const double circle=smooth(std::abs(s.circle))*smooth((s.pitch-.22)/.38);
     Vec flat=rearTip?cross(f.y,Z).unit():Vec{f.x.x,f.x.y,0}.unit();
-    const double steeringPair=std::max(smooth(std::abs(s.circle)*1.5),weave);
+    const double recovery=assist==Assist::Simulation?0.:smooth(palm.recovery*4.)*smooth(s.wheel[1].gap/.15);
+    const double steeringPair=std::max({smooth(std::abs(s.circle)*1.5),weave,recovery});
     flat=lerp(flat,cross(f.y,Z).unit(),steeringPair).unit();
     double speed=dot(s.velocity,flat);
     s.speed=std::hypot(s.velocity.x,s.velocity.y);
@@ -501,7 +545,12 @@ void Ride::step(const Input& target) {
             // Static brake reaction while the rotor is held, limited by brake torque and tyre grip.
             const bool held=i && (!b.cvt || s.burnout) && brake>.65 && std::abs(vx)<1.5 && freeSpin==0;
             if(held)fx=clamp(-vx*m/(dt*2.8),-brake*b.brake[i]/R,brake*b.brake[i]/R);
-            double fy=-Ky*(vy-.043*vx*camber)/(1+Ky*dt*(1/m+.014));
+            // On a single contact the COM swings across the tyre while banking.
+            // Assist resists tail slip without turning that swing into a skid.
+            const double gripAssist=!i&&assist!=Assist::Simulation?std::max(weave,recovery):0.;
+            const double sideSpeed=mix(vy,dot(s.velocity,lateral),gripAssist*.65);
+            const double lateralK=Ky*(1.+gripAssist);
+            double fy=-lateralK*(sideSpeed-.043*vx*camber)/(1+lateralK*dt*(1/m+.014));
             // Friction ellipse in the wheel plane. Round the knee, then
             // progressively lose grip at large combined slip.
             const double demand=std::hypot(fx,fy/tune::lateralGrip)/grip;
@@ -542,7 +591,7 @@ void Ride::step(const Input& target) {
     }
     if(contacts && !s.crashed && assist!=Assist::Simulation) {
         // A raised wheel has no ground steering authority.
-        const double contactSteer=s.airborneFront && (weave>.001||unload>.001)?roadSteer:s.steer;
+        const double contactSteer=s.airborneFront && (weave>.001||unload>.001||recovery>.001)?roadSteer:s.steer;
         double turn=std::atan(speed*speed*std::tan(contactSteer)/(gravity*b.base));
         double targetRoll=mix((turn*.77+balanceSide*.19)*(1.-std::abs(s.circle)),.51*s.circle*smooth(speed/3.),circle);
         double error=targetRoll-mix(s.lean,std::asin(clamp(-f.y.z,-1,1)),circle);
@@ -672,7 +721,7 @@ void Ride::step(const Input& target) {
         // Leave pitch acceleration to the solver, including gravity and brake torque.
         const double bank=std::asin(clamp(-f.y.z,-1,1));
         const double v=std::max(0.,dot(s.velocity,ahead));
-        const double weaveBank=b.weaveBank*s.weave*weave;
+        const double weaveBank=b.weaveBank*1.11*s.weave*weave;
         // Preserve roll authority for corrections during fast reversals.
         const double reserve=1.-.10*smooth((v-12.)/12.);
         const double targetBank=(.58*s.circle*circle+weaveBank*reserve)*smooth(v/3.);
@@ -681,7 +730,7 @@ void Ride::step(const Input& target) {
         const double rise=-dot(s.omega,side)/std::max(.5,std::cos(bank));
         const double yawRate=s.omega.z-rise*std::sin(bank);
         const double slip=std::atan2(dot(s.velocity,side),std::max(3.,v));
-        const double yawAcc=clamp(10.*(turn-yawRate)+weave*clamp(7.*slip,-1.2,1.2),-5.,5.);
+        const double yawAcc=clamp(10.*(turn-yawRate)+std::max(weave,recovery)*clamp(9.*slip,-1.2,1.2),-5.,5.);
         const double rollAcc=clamp((65.+42.*weave)*(targetBank-bank)-(14.+5.*weave)*bankRate-s.dab*s.footLoad*.012,-14.-6.*weave,14.+6.*weave);
         const double liftAcc=-dot(alpha,f.y)-yawAcc*std::sin(bank)-bankRate*yawRate*std::cos(bank);
         Vec command=Z*yawAcc-ahead*rollAcc-f.y*liftAcc-side*(bankRate*yawRate)
@@ -707,8 +756,9 @@ void Ride::step(const Input& target) {
     }
     const bool tipping=s.noseTime>0 && s.wheel[0].gap>.15 && f.x.z<0 &&
         dot(s.pos-frontPatch,flat)>0 && dot(s.omega,f.y)>0;
+    const bool sideways=s.crashed && !s.outside && std::abs(f.y.z)>.65;
     if(s.detached())integrateFall(*this,a,dt);
-    else if(!s.crashed && (tipping || (s.elapsed-bar.last<.65 && (assist!=Assist::Training || in.forward>-.55) && in.forward<.35))){
+    else if(sideways || (!s.crashed && (tipping || (s.elapsed-bar.last<.65 && (assist!=Assist::Training || in.forward>-.55) && in.forward<.35)))){
         // Estimate rearward sliding under the load along the saddle. The
         // contact force and available grip matter, not a prescribed angle.
         const Vec specific=acc+Z*gravity;
@@ -718,20 +768,31 @@ void Ride::step(const Input& target) {
         a.rate=std::max(-.65,a.rate+(dot(specific,f.x)-grip-4*a.rate)*dt);
         a.slip=std::max(0.,a.slip+a.rate*dt);
         if(a.slip==0)a.rate=0;
-        if(tipping || a.slip>.29){
+        if(sideways || tipping || a.slip>.29){
             Basis frame=s.frame();
             a.pos=frame.at(s.rider);
             a.rotation=s.rotation;
             a.heading=s.heading;
             a.omega=s.omega;
             Vec separation=tipping?frame.z*std::max(0.,dot(s.omega,f.y)*.24):-frame.x*a.rate+frame.z*(a.rate*.65);
+            if(sideways)separation=frame.z*std::max(0.,-dot(s.velocity,frame.z));
             a.velocity=s.velocity+cross(s.omega,a.pos-s.pos)+separation;
+            for(int j:{0,1}){
+                const double dir=j?1.:-1.;
+                auto start=[&](RiderFall::Limb& limb,Vec point){
+                    limb.end=frame.at(point);
+                    limb.velocity=a.velocity+cross(a.omega,limb.end-a.pos);
+                };
+                start(a.arms[j],palm.side==dir&&palm.reach>.9?palm.glove:Contacts(*this).grip(dir));
+                start(a.legs[j],s.posture.foot[j]);
+            }
             s.cg={b.cgX,0,b.cgZ};
             Vec bikePos=frame.at(s.cg);
             s.velocity+=cross(s.omega,bikePos-s.pos)-separation*(riderMass/b.mass);
             s.pos=bikePos;
             s.overBars=tipping;
-            s.backwards=!tipping;
+            s.sideways=sideways;
+            s.backwards=!tipping&&!sideways;
             s.stoppie=false;
             s.crashed=true;
         }

@@ -16,12 +16,13 @@ struct Anatomy {
     double leg()const{return thigh+shin;}
 };
 inline const Anatomy& anatomy(int rider){
+    // Sole depth is the lowest local Z of RUV2 foot sections (6 and 11).
     static const Anatomy profiles[]={
         {.417,.17,.112,.323,.274,.086,.410,.408,.080},
         {Vec{-.038,0,.524}.len(),.20,.096,Vec{-.007,.149,-.230}.len(),Vec{.014,.141,-.217}.len(),.076,
-         Vec{-.017,.031,-.405}.len(),Vec{-.035,.032,-.411}.len(),.092},
+         Vec{-.017,.031,-.405}.len(),Vec{-.035,.032,-.411}.len(),.0936},
         {Vec{-.05,0,.50}.len(),.20,.10,Vec{-.05,.23,-.15}.len(),Vec{.06,.22,-.11}.len(),.076,
-         Vec{-.06,.02,-.45}.len(),Vec{-.04,.03,-.42}.len(),.11}
+         Vec{-.06,.02,-.45}.len(),Vec{-.04,.03,-.42}.len(),.090}
     };
     return profiles[std::clamp(rider,0,2)];
 }

@@ -286,11 +286,15 @@ void Scene::pose(const Ride& ride,bool detailed,bool hideRider){
     const auto& body=anchors.body;
     const auto& skin=anchors.shape;
     const double fullReach=span(body.upper,body.fore+body.palm,8*deg);
-    const double armReach=std::min(fullReach,mix(.622,fullReach,smooth(s.palm.reach)));
+    const double relaxed=span(body.upper,body.fore+body.palm,38*deg);
+    const double armReach=mix(std::min(.622,relaxed),fullReach,smooth(s.palm.reach));
     const double shoulderWidth=body.shoulder;
     Vec delta=s.rider-pose.massShift-b.seatedMass;
     Vec hip=seatHip(s,b);
     Vec chest=pose.shoulder+delta*1.17;
+    // Keep the seated back tall while both hands can reach the grips.
+    const double seated=smooth(1.-(pose.hip-b.seat).len()/body.pelvis);
+    chest=lerp(chest,hip+Z*body.back+X*(delta.x+body.pelvis),seated);
     // Both feet stay fixed. Flex the knees and hinge forward when pulling,
     // without sliding the pelvis farther back than the arms can reach.
     if(pose.seatStand>.001){
@@ -415,12 +419,21 @@ void Scene::pose(const Ride& ride,bool detailed,bool hideRider){
         hip=chest-back;
     }
     hip=lerp(hip,s.rider-Z*.08,loose);
-    chest=lerp(chest,s.rider+Z*.333+X*.05,loose);
+    chest=hip+lerp((chest-hip).unit(),Z,loose).unit()*body.back;
+    auto detachedPoint=[&](const RiderFall::Limb& limb){
+        return s.rider+s.fall.rotation.inverse()*(limb.end-s.fall.pos);
+    };
     Vec spine=(chest-hip).unit();
     Vec neck=chest+spine*.105;
     Rot headRot=Rot::axis(Y,s.pitch*.61*(1-loose)+.1)*Rot::axis(X,s.lean*.52*(1-loose));
     const double lookAhead=clamp(s.omega.z*.32,-35*deg,35*deg)*smooth(s.speed/3.)*(1-loose);
     headRot=Rot::axis(Z,lookAhead)*headRot;
+    // Keep head extension within the available neck range as the chest reclines.
+    const Vec headUp=headRot*Z;
+    const Vec correction=cross(headUp,spine);
+    const double excess=std::acos(clamp(dot(headUp,spine),-1.,1.))-55*deg;
+    if(excess>0&&correction.norm2()>1.e-9)
+        headRot=Rot::axis(correction.unit(),excess)*headRot;
     Vec helmet=neck+headRot*Vec{.035,0,.135};
     bones.helmet=helmet;
     bones.headRotation=headRot;
@@ -458,15 +471,18 @@ void Scene::pose(const Ride& ride,bool detailed,bool hideRider){
         Vec free=shoulder+y*.559+Vec{-.13,0,-.139};
         const double release=pose.released[j];
         Vec hand=lerp(onBar,free,release)+Z*(.73*release*(1-release));
-        if(sign==palm.side && drag>0){
+        if(sign==palm.side && (drag>0 || palm.prepare>0)){
             // Pass the elbow outside the fairing without the normal arms-out gesture.
             const double swing=drag;
-            hand=lerp(onBar,palm.glove,swing)+(y*.32+Z*.115-X*.04)*(4*swing*(1-swing));
+            Vec trailing=shoulder-X*body.upper+y*body.pelvis-Z*body.fore;
+            Vec staged=lerp(onBar,trailing,std::max(smooth(palm.prepare),swing));
+            const double away=mix(std::max(smooth(palm.prepare),swing),1.,swing);
+            hand=lerp(staged,palm.glove,swing)+y*(body.shoulder*4*away*(1-away));
             Vec arm=hand-shoulder;
-            double limit=armReach;
+            double limit=fullReach;
             if(arm.len()>limit)hand=shoulder+arm.unit()*limit;
         }
-        hand=lerp(hand,shoulder+Vec{.23,.25*sign,-.41},loose);
+        if(loose>0)hand=lerp(hand,detachedPoint(s.fall.arms[j]),loose);
         Vec elbowPole={-.32,sign*.65,-1};
         if(sign==palm.side)elbowPole=lerp(elbowPole,Vec{-.25,sign*.15,-1.},smooth(drag*3));
         // Scapular motion for a planted hand precedes elbow extension.
@@ -474,6 +490,14 @@ void Scene::pose(const Ride& ride,bool detailed,bool hideRider){
         const double inner=span(body.upper,body.fore+body.palm,150*deg);
         shoulder+=toHand.unit()*(toHand.len()-clamp(toHand.len(),inner,fullReach));
         Vec elbow=hinge(shoulder,hand,body.upper,body.fore+body.palm,elbowPole,8*deg,150*deg);
+        if(!s.detached()){
+            // Rotate the bend plane outward without translating either end.
+            const double overlap=skin.halfWidth(elbow)+.055-sign*elbow.y;
+            if(overlap>0){
+                elbowPole+=y*sat(overlap/body.upper);
+                elbow=hinge(shoulder,hand,body.upper,body.fore+body.palm,elbowPole,8*deg,150*deg);
+            }
+        }
         if(continuous)elbow=trackPole(shoulder,hand,elbow,priorRide.elbow[j],elapsed);
         const double lever=j?s.input.front:(b.cvt?s.input.rear:double(s.input.clutch));
         const double roll=j?s.input.throttle*42*deg:0.;
@@ -493,7 +517,8 @@ void Scene::pose(const Ride& ride,bool detailed,bool hideRider){
         for(int i=0;i<4;++i)r.use(ink,Rubber).ball(hand+turn*Vec{.03,.022*i-.033,.003},{.019,.011,.029}, {},8);
         }
         Vec thigh=hip+y*body.pelvis;
-        Vec ankle=lerp(pose.foot[j],s.rider+Vec{.31,.16*sign,-.66},loose);
+        Vec ankle=pose.foot[j];
+        if(loose>0)ankle=lerp(ankle,detachedPoint(s.fall.legs[j]),loose);
         const double standing=pose.seatStand*(1-loose);
         const Vec original={b.standPad.x,sign*b.standPad.y,b.standPad.z};
         ankle+=(anchors.standing(sign)-original)*standing;
@@ -514,7 +539,7 @@ void Scene::pose(const Ride& ride,bool detailed,bool hideRider){
             ankle+=Vec{0,.241*sign,.235}*arc;
         }
         if(j==0){
-            double t=pose.crossKnee;
+            double t=pose.crossKnee*(1.-loose);
             ankle+=Vec{-.24,-.31,.45}*(4*t*(1-t)*(1-loose));
         }
         const double dab=s.detached()?0.:sat(s.dab*sign);
@@ -565,6 +590,21 @@ void Scene::pose(const Ride& ride,bool detailed,bool hideRider){
             auto level=(s.rotation.inverse()*Rot::axis(Z,s.heading)).unit();
             if(level.w<0)level={-level.w,-level.v};
             bones.shoe[j]=Rot::axis(level.v.unit(),2.*std::acos(clamp(level.w,0.,1.))*dab);
+        }
+        if(loose>0){
+            Vec localUp=s.fall.rotation.inverse()*Z;
+            auto protect=[&](Vec start,Vec end,Vec joint,double radius){
+                const Vec q=root.at(joint);
+                const double penetration=ride.surfaceAt(q.x,q.y,q.z).z+radius-q.z;
+                if(penetration<=0)return joint;
+                const Vec axis=(end-start).unit();
+                const Vec mid=start+axis*dot(axis,joint-start);
+                Vec radial=joint-mid;
+                Vec lift=localUp-axis*dot(axis,localUp);
+                return mid+(radial+lift*(penetration*loose)).unit()*radial.len();
+            };
+            bones.elbow[j]=protect(shoulder,hand,elbow,.065);
+            bones.knee[j]=protect(thigh,ankle,knee,.08);
         }
         if(j==1)priorRide=bones;
         if(authoredRider)continue;

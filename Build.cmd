@@ -14,7 +14,7 @@ BuildLocal\RideTests.exe || exit /b 1
 cl %FLAGS% %CORE% Source\Rearline\Private\Scene.cpp Tests\WorkshopTests.cpp /Fe:BuildLocal\WorkshopTests.exe || exit /b 1
 BuildLocal\WorkshopTests.exe || exit /b 1
 if /I "%1"=="test" (
-  for %%T in (ContactAudit PairCoverage TrickCoverage) do (
+  for %%T in (ContactAudit PairCoverage TrickCoverage Recovery) do (
     cl %FLAGS% Tests\%%T.cpp BuildLocal\Ride.obj BuildLocal\Scene.obj /Fe:BuildLocal\%%T.exe || exit /b 1
     BuildLocal\%%T.exe > BuildLocal\%%T.csv || exit /b 1
   )

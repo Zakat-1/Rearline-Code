@@ -49,4 +49,31 @@ for file in sorted([*out.glob('*.csv'),*root.glob('*Coverage.csv'),root/'Contact
     if file.exists():
         link=file.relative_to(root).as_posix()
         html+=f'<p><a href="../{link}">{link}</a></p>'
+if (root/'Recovery.csv').exists():
+    html+='<h2>Выход из касания и перекладка</h2><p>Пиковый крен после отпускания комбинации, крен при перекладке и угол между направлением скорости центра масс и продольной осью в плоскости дороги. Приведены максимумы по обоим направлениям в Sport.</p>'
+    html+='<table><tr><th>Райдер / техника</th><th>После касания</th><th>Перекладка</th><th>Угол увода</th></tr>'
+    rows=read('Recovery')
+    for i,name in enumerate(riders):
+        for j,bike in enumerate(bikes):
+            pair=[r for r in rows if int(r['bike'])==j and int(r['rider'])==i]
+            assert len(pair)==4
+            html+=f'<tr><th>{name} / {bike}</th>'
+            for mode,key in [('0','bank_deg'),('1','bank_deg'),('1','slip_deg')]:
+                peak=max(float(r[key]) for r in pair if r['mode']==mode)
+                html+=f'<td>{peak:.2f}°</td>'
+            html+='</tr>'
+    html+='</table><p><a href="../Recovery.csv">Подробные замеры CSV</a></p>'
+if (out/'BeforeRider0').is_dir():
+    html+='<h2>Сравнение кадров</h2><p>Слева предыдущая версия, справа текущая. Нажмите на кадр для просмотра в полном разрешении.</p>'
+    for i,name in enumerate(riders):
+        for j,bike in enumerate(bikes):
+            html+=f'<details><summary style="cursor:pointer;padding:12px">{name} / {bike}</summary>'
+            for n in [16*j,16*j+2,16*j+7,16*j+11,49+4*j,50+4*j,51+4*j]:
+                html+='<div>'
+                for prefix in ['Before','']:
+                    link=f'{prefix}Rider{i}/Pose{n}.png'
+                    if (out/link).exists():
+                        html+=f'<a href="{link}"><img style="width:49%" loading="lazy" src="{link}" alt="{name} / {bike}"></a>'
+                html+='</div>'
+            html+='</details>'
 (out/'index.html').write_text(html+'</html>',encoding='utf-8')

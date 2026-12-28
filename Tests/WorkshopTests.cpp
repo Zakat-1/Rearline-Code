@@ -162,6 +162,7 @@ for(int id=0;id<3;++id){
         bool tracking=false;
         auto checkSwing=[&](){
             const Vec elbow=g.bones.elbow[dir>0];
+            if(tracking&&(elbow-priorElbow).len()*fps>=11.)std::fprintf(stderr,"swing %d %d %d %.4f v%.3f reach%.3f prepare%.3f\n",id,dir,fps,state.elapsed,(elbow-priorElbow).len()*fps,state.palm.reach,state.palm.prepare);
             if(tracking)assert((elbow-priorElbow).len()*fps<11.);
             priorElbow=elbow;
             tracking=true;
@@ -206,6 +207,7 @@ for(int id=0;id<3;++id){
                 ++contacts;
             }
         }
+        if(!contacts)std::fprintf(stderr,"miss id%d hz%d dir%d pitch%.3f reach%.3f\n",id,fps,dir,state.pitch,state.palm.reach);
         assert(contacts>0);
         for(int frame=0;frame<.43*fps;frame++){
             r.advance(1./fps,{});
@@ -245,22 +247,26 @@ for(int id=0;id<3;++id){
     // through the initial wheel lift, then make contact on a stable wheelie.
     r.reset(id);r.s.pos.x+=32;
     Input early;early.reach=early.releaseLeft=true;
-    bool touched=false;
+    bool touched=false,prepared=false;
     for(int tick=0;tick<4*fps;tick++){
         auto& bike=r.s;
         double predicted=bike.pitch-.24*dot(bike.omega,bike.frame().y);
         early.forward=predicted<.85?-1:predicted>.93?1:0;
         early.throttle=predicted<.91;early.rear=predicted>.95?.6:0;
         r.advance(1./fps,early);
-        if(!bike.palm.reach && !touched && bike.pitch<.55){
+        if(!bike.palm.prepare && !bike.palm.reach && !touched && bike.pitch<.30){
             assert(!bike.input.releaseLeft && !bike.palm.load);
             g.pose(r,true);
             assert((g.frame[Steering].at(handleGrip(r.bike(),-1))-bike.frame().at(g.bones.wrist[0])).len()<.002);
         }
+        if(bike.palm.prepare>.3 && !bike.palm.reach && !touched){
+            g.pose(r,true);
+            prepared|=(g.frame[Steering].at(handleGrip(r.bike(),-1))-bike.frame().at(g.bones.wrist[0])).len()>.04;
+        }
         if(bike.palm.load>1)touched=true;
         assert(!bike.crashed);
     }
-    assert(touched);
+    assert(prepared && touched);
     printf("weave + glove + cross knee passed %d at %d Hz\n",id,fps);
  }
  r.reset(id);r.rail=false;Input u;u.forward=-1;u.throttle=1;

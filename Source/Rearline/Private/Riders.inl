@@ -1,6 +1,7 @@
+#include "RideContacts.h"
 #include "RiderPoint.h"
 bool ARearlinePawn::LoadRider(int32 Choice){
-    if(Choice==LoadedRider)return true;
+    if(Choice==LoadedRider){Simulation.avatar=Choice;return true;}
     if(Choice){
         TArray<uint8> Bytes;
         const FString File=FPaths::ProjectContentDir()/(Choice==1?TEXT("Riders/CJ.rig"):TEXT("Riders/Street.rig"));
@@ -51,6 +52,8 @@ void ARearlinePawn::PoseRider(){
     Vec Side=Lateral;
     Lateral=(B.shoulder[1]-B.shoulder[0]).unit();
     Bones[0]=Limb(B.hip,B.chest);
+    // RUV2 vertical coordinates are normalised by the original bind length.
+    if(!Walker.active())Bones[0].z=Bones[0].z.unit()*anatomy(LoadedRider).back;
     const auto& Rig=WalkerPose;
     const double Alpha=Rig.Weight;
     Basis Lower=Bones[0],Middle=Bones[0];
@@ -124,25 +127,22 @@ void ARearlinePawn::PoseRider(){
                     Point=lerp(Point,Pivot+Turn*(Point-Pivot),T);
                     Direction=lerp(Direction,Turn*Direction,T);
                 }
-                if((Id==3||Id==8)&&R[2]>.9&&Alpha<1){
-                    // Wrap distal hand vertices around the bar in grip space.
-                    // RUV2 has no separate phalanges. Preserve the wrist seam.
-                    int SideIndex=Id==8;
-                    double hold=(1.-Simulation.s.posture.released[SideIndex])*(1.-Alpha)*
+                if((Id==3||Id==8)&&R[2]>.75 && Alpha<1){
+                    // Rigid bend about the palm rather than collapsing fingertips onto a ring.
+                    const int JHand=Id==8;
+                    const double hold=(1.-Simulation.s.posture.released[JHand])*(1.-Alpha)*
                                 (1.-smooth(Simulation.s.fall.age/.24));
-                    Vec center=B.wrist[SideIndex];
-                    Rot grip=B.gripRotation[SideIndex];
-                    Vec p=grip.inverse()*(Point-center);
-                    double fraction=smooth((R[2]-.9)/.45)*hold;
-                    constexpr double Radius=.018;
-                    double angle=clamp((R[2]-1.)*F.z.len()/Radius,0.,pi);
-                    Vec radial={std::sin(angle),0,std::cos(angle)};
-                    double lever=SideIndex?Simulation.s.input.front:(Simulation.bike().cvt?Simulation.s.input.rear:double(Simulation.s.input.clutch));
-                    double leverFinger=std::max(0.,1.-std::abs(p.y)/Radius)*lever;
-                    Vec curved=radial*(Radius+std::abs(R[0])*.5)+Y*p.y;
-                    curved.x+=leverFinger*Radius;
-                    Point=lerp(Point,center+grip*curved,fraction);
-                    Direction=lerp(Direction,grip*radial,fraction);
+                    const Vec digit=F.z.unit();
+                    const Vec bar=B.gripRotation[JHand]*Y;
+                    const double beyond=dot(Point-B.wrist[JHand],digit);
+                    const double bend=smooth(beyond/anatomy(LoadedRider).palm)*hold;
+                    const Rot curl=Rot::axis(bar,1.35*bend);
+                    Point=B.wrist[JHand]+curl*(Point-B.wrist[JHand]);
+                    // B.wrist denotes the grip axis. Seat the palm on the
+                    // rubber surface, blending from the last quarter of the forearm.
+                    constexpr double GripRadius=.0185;
+                    Point+=B.gripRotation[JHand]*Z*(GripRadius*hold*smooth((R[2]-.75)/.25));
+                    Direction=curl*Direction;
                 }
                 P+=Point*W;
                 N+=Direction*W;

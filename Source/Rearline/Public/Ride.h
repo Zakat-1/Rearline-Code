@@ -62,6 +62,7 @@ inline Vec barEnd(const Spec& b,double side){
 constexpr double barRadius=.0125;
 struct RiderFall {
     Vec pos, velocity, omega;
+    struct Limb { Vec end,velocity; } arms[2],legs[2];
     Rot rotation;
     double slip=0, rate=0, age=0, heading=0;
 };
@@ -86,12 +87,12 @@ struct State {
     bool crashed=false, outside=false, airborneFront=false;
     struct Palm {
         Vec chest,across,glove,patch,spine;
-        double ready=0,reach=0,side=0,load=0,seconds=0,distance=0,last=-1,slip=0;
+        double prepare=0,recovery=0,ready=0,reach=0,side=0,load=0,seconds=0,distance=0,last=-1,slip=0;
     } palm;
     BarContact bar;
     RiderFall fall;
-    bool backwards=false, overBars=false, stoppie=false;
-    bool detached() const { return backwards || overBars; }
+    bool sideways=false, backwards=false, overBars=false, stoppie=false;
+    bool detached() const { return sideways || backwards || overBars; }
     double noseTime=0,noseLast=-1,nosePeak=0;
     Attempt run, previous, record;
     Basis frame() const { return {pos-rotation*cg,rotation*X,rotation*Y,rotation*Z}; }
