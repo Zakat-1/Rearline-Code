@@ -20,7 +20,13 @@ int main(){
                     r.advance(1./60,u);
                     g.pose(r,true);
                     const auto& b=g.bones;
+                    const auto& shape=anatomy(avatar);
+                    assert(std::abs((b.chest-b.hip).len()-shape.back)<.001);
                     for(int j:{0,1}){
+                        assert(std::abs((b.knee[j]-b.thigh[j]).len()-shape.thigh)<.001);
+                        assert(std::abs((b.ankle[j]-b.knee[j]).len()-shape.shin)<.001);
+                        assert(std::abs((b.elbow[j]-b.shoulder[j]).len()-shape.upper)<.001);
+                        assert(std::abs((b.wrist[j]-b.elbow[j]).len()-shape.fore-shape.palm)<.001);
                         assert(std::isfinite(b.wrist[j].len()+b.ankle[j].len()+b.knee[j].len()+b.elbow[j].len()+b.helmet.len()));
                         assert((b.knee[j]-prior.knee[j]).len()<.20 && (b.elbow[j]-prior.elbow[j]).len()<.14);
                         grip=std::max(grip,(b.wrist[j]-Contacts(r).grip(j?1.:-1.)).len());

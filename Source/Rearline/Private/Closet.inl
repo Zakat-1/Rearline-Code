@@ -18,6 +18,7 @@ void ARearlinePawn::Dress(){
         Body.elbow[I].y+=Sign*.018;Body.wrist[I].y+=Sign*.033;
         Body.wrist[I].x+=.019*Sign+.008*Rest;
     }
+    RestoreStature();
     WalkerPose.Weight=0;bWalkerPosePending=false;
     if(WalkerBody.IsValid())WalkerBody->SetVisibility(false);
     Parts[rl::Rider]->SetWorldLocation(Parts[rl::Chassis]->GetComponentLocation()+FVector(0,0,5000));
@@ -58,21 +59,35 @@ void ARearlinePawn::FitGear(){
         S.bEnableCollision=false;
         if(Surface&&Rough>.75f&&Part!=1){
             auto Dye=FLinearColor::FromSRGBColor(StudioRGB(Color));
+            int Vertex=0;
+            const bool Textile=Part==0&&SleeveWeight.Num()&&!Jersey.IsValid();
             for(auto& Point:S.ProcVertexBuffer){
                 const auto& P=Point.Position;
                 float Noise=float(FMath::PerlinNoise3D(P*.8)*.055+FMath::PerlinNoise3D(P*2.7)*.055);
-                auto T=Dye*(.78f+Noise);
+                auto T=Dye*((Textile?1.f:.78f)+Noise);
                 if(Part==0&&Top==4){
                     double Sleeve=(FMath::Abs(P.Y)-19)*.380188+(41.5-P.Z)*.924909;
                     if((FMath::Abs(P.Y)>22&&Sleeve>10&&Sleeve<13)||P.Z<-4.5)T=FLinearColor(.74f,.72f,.66f);
-                }T.A=1.f;Point.Color=T.ToFColor(false);
-                Point.UV0=FVector2D(Rough,0);
+                }
+                if(Textile){
+                    if(SleeveWeight[Vertex]<0)T=O[1]==1?FLinearColor(.025f,.025f,.03f):FLinearColor(.94f,.94f,.91f);
+                    Point.UV0=FVector2D(.5+(P.Y+.22*P.X)/64.,(53.-P.Z)/64.);
+                }else Point.UV0=FVector2D(Rough,0);
+                ++Vertex;
+                T.A=1.f;Point.Color=T.ToFColor(false);
             }
             if(Part==0&&SleeveWeight.Num()&&!Jersey.IsValid()){
                 Jersey=M;
                 for(auto& Point:S.ProcVertexBuffer){PatternRest.Add(Point.Position);PatternNormals.Add(Point.Normal);}
             }
-            M->SetProcMeshSection(0,S);M->SetMaterial(0,Surface);
+            M->SetProcMeshSection(0,S);
+            UMaterialInterface* Material=Surface.Get();
+            if(Textile){
+                const TCHAR* Styles[]={TEXT("/Game/Rearline/Textiles/M_Circuit"),TEXT("/Game/Rearline/Textiles/M_West"),TEXT("/Game/Rearline/Textiles/M_Alpine")};
+                Material=LoadObject<UMaterialInterface>(nullptr,Styles[LoadedRider]);
+                if(!Material)UE_LOG(LogTemp,Error,TEXT("GARMENT_LOAD_FAILED textile"));
+            }
+            M->SetMaterial(0,Material);
             M->SetVisibility(!Hide);Clothing.Add(M);return;
         }
         M->SetProcMeshSection(0,S);
@@ -154,12 +169,15 @@ void ARearlinePawn::FitGear(){
         return true;
     };
     if(Top){
-        if(!ImportCut(Hood?TEXT("Heavy.cut"):Top==2?TEXT("Box.cut"):TEXT("Track.cut"),0,Fabric,.86f)){
+        const TCHAR* Suffix[]={TEXT(".cut"),TEXT("CJ.cut"),TEXT("Street.cut")};
+        FString CutName=FString(Hood?TEXT("Heavy"):Top==2?TEXT("Box"):TEXT("Track"))+Suffix[LoadedRider];
+        if(!ImportCut(*CutName,0,Fabric,.86f)){
             UE_LOG(LogTemp,Error,TEXT("GARMENT_LOAD_FAILED %d"),Top);
             Gear[0]->SetVisibility(!LoadedRider&&!Hide);
             return;
         }
-        const double W=Hood?22.:Top==2?20.5:19.;
+        const double W=(Hood?22.:Top==2?20.5:19.)+(LoadedRider==1?.35:LoadedRider==2?1.1:0.);
+        const double Depth=(Hood?14.5:13.5)+(LoadedRider==1?.65:LoadedRider==2?.95:0.);
         if(!LoadedRider)Cut(0,0x15161a,{{43,8,9},{47,7,8},{54,6,7},{56,5,6}},.65f);
         if(Hood){
             FProcMeshSection Cord;
@@ -167,7 +185,7 @@ void ARearlinePawn::FitGear(){
                 for(int I=0;I<=32;I++){
                     const double T=I/32.;
                     double Z=48-(15+Side*1.6)*T;
-                    double X=14.9-6.1*FMath::Pow(1.-T,3.);
+                    double X=Depth+.4-6.1*FMath::Pow(1.-T,3.);
                     double Y=Side*(6.1+.4*FMath::Sin(T*6.));
                     int Start=Cord.ProcVertexBuffer.Num();
                     for(int J=0;J<10;J++){
@@ -188,8 +206,8 @@ void ARearlinePawn::FitGear(){
                 int Start=S.ProcVertexBuffer.Num();
                 for(auto UV:Mark.P){
                     auto& V=S.ProcVertexBuffer.AddDefaulted_GetRef();
-                    double Y=-UV.X*25,Z=28+UV.Y*25;
-                    V.Position={(Hood?14.96:13.97)*FMath::Sqrt(1-Y*Y/(W*W)),Y,Z};
+                    double Y=-UV.X*25,Z=23+UV.Y*25;
+                    V.Position={(Depth+.39)*FMath::Sqrt(1-Y*Y/(W*W)),Y,Z};
                     V.Normal=FVector(1,Y/W,0).GetSafeNormal();V.Color=FColor::White;S.SectionLocalBox+=V.Position;
                 }
                 for(int I:{0,1,2,0,2,3,2,1,0,3,2,0})S.ProcIndexBuffer.Add(Start+I);
@@ -238,9 +256,17 @@ void ARearlinePawn::Drape(float Dt){
     for(int K=0;K<4;K++)Frames[K]=Gear[(K<2?2:8)+K%2]->GetRelativeTransform();
     PatternNow.SetNumUninitialized(PatternRest.Num());
     PatternDeformed.SetNumUninitialized(PatternRest.Num());
+    // Lift and gather the front hem on the lap. Compute the fold in the
+    // torso frame so standing releases it even when the bike is pitched.
+    double Lap[2]{};
+    for(int Side=0;Side<2;Side++){
+        const auto& Body=Geometry.bones;
+        const auto Axis=ToEngine((Body.knee[Side]-Body.thigh[Side]).unit());
+        Lap[Side]=FMath::SmoothStep(.18,.93,Root.InverseTransformVectorNoScale(Axis).X);
+    }
     for(int I=0;I<PatternRest.Num();I++){
         FVector P=PatternRest[I],N=PatternNormals[I];
-        const double W=SleeveWeight[I];
+        const double W=FMath::Max(0.f,SleeveWeight[I]);
         if(W>0){
             const int Arm=P.Y>0?2:0;
             const double Side=Arm?1.:-1.;
@@ -258,6 +284,15 @@ void ARearlinePawn::Drape(float Dt){
         }
         double Free=(1.-W)*(1.-FMath::SmoothStep(-6.,22.,P.Z));
         if(Free>0.){
+            // Ease the hem over the hip seam. Blend both leg lifts across the centre front.
+            const double Ease=Free*(1.-FMath::SmoothStep(-5.,9.,P.Z));
+            P.Y*=1.+Ease*(Outfit[LoadedRider][0]==3?.115:.085);
+            P.X*=1.+Ease*.075;
+            const double Lift=FMath::Lerp(Lap[0],Lap[1],FMath::SmoothStep(-6.,6.,P.Y));
+            const double Tuck=Lift*FMath::SmoothStep(-12.,9.,P.X)*Free;
+            const double Fold=FMath::Sin(P.Z*1.65+.35*P.Y);
+            P.Z+=Tuck*(10.5-.36*P.Z);
+            P.X+=Tuck*(1.15+.62*Fold);
             double Wave=FMath::Sin(Clock*16.+P.Y*.34+P.Z*.39);
             P+=(Hem+FVector(.45*Wave,0,.65*Wave)*Airflow)*Free;
         }

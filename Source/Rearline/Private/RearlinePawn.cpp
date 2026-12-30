@@ -352,6 +352,7 @@ void ARearlinePawn::Pose(float DeltaSeconds)
     CameraState=View.update(Simulation,Geometry,DeltaSeconds);
     if(Walker.active()){
         Walker.pose(Simulation,Geometry,CameraState);
+        if(Walker.blend>=1.)RestoreStature();
         if(Walker.blend>.9){
             FHitResult Hit;
             FCollisionQueryParams Params(SCENE_QUERY_STAT(RearlineOrbit),false,this);

@@ -1,3 +1,4 @@
+#include "Ride.h"
 #include "RideContacts.h"
 
 namespace rl {

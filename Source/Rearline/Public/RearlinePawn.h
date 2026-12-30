@@ -116,6 +116,7 @@ private:
     int FabricKey=-1;
     bool LoadRider(int32 Choice);
     void PoseRider();
+    void RestoreStature();
     void SetupGear();
     void UpdateGear();
     int Outfit[3][6]{};

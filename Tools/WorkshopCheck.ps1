@@ -17,7 +17,9 @@ if(!$FromCapture){
     for($I=0;$I -lt 69;$I++){Copy-Item -LiteralPath $Shots[$I].FullName -Destination "$Dir\Pose$I.png"}
 }
 if(Select-String -Path $Log -Pattern 'OUTFIT_SAVE_FAILED|GARMENT_LOAD_FAILED|Cannot read wardrobe geometry' -Quiet){throw "Wardrobe asset or storage failure"}
-foreach($Item in 'Heavy','Box','Track','rim','glass','Dye'){
+if(Select-String -Path $Log -Pattern 'STATURE_FAILED' -Quiet){throw "Spine length outside tolerance"}
+if(@(Select-String -Path $Log -Pattern 'STATURE rider=').Count -ne 12){throw "Missing stature measurements"}
+foreach($Item in 'Heavy','Box','Track','HeavyCJ','BoxCJ','TrackCJ','HeavyStreet','BoxStreet','TrackStreet','rim','glass','Dye'){
     $Asset="Content/Riders/$Item.cut"
     $Source=Get-FileHash (Join-Path $Root $Asset)
     $Installed=Get-FileHash (Join-Path $Root "Releases/Windows/Rearline/$Asset")

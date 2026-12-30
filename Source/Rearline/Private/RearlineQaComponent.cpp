@@ -2,6 +2,7 @@
 #if !UE_BUILD_SHIPPING
 #include "RearlinePawn.h"
 #include "RearlinePaint.h"
+#include "RideContacts.h"
 #include "RearlineWorkshopComponent.h"
 #include "RearlineAudioComponent.h"
 #include "RearlineVfxComponent.h"
@@ -22,6 +23,7 @@ void URearlineQaComponent::Configure()
     auto& Bike = *CastChecked<ARearlinePawn>(GetOwner());
     if(FParse::Param(FCommandLine::Get(),TEXT("WalkReview"))){ WalkFrame=0;Bike.bHideInstruments=true; }
     if(FParse::Param(FCommandLine::Get(),TEXT("MountReview"))){ MountFrame=0;Bike.bHideInstruments=true; }
+    if(FParse::Param(FCommandLine::Get(),TEXT("FitReview"))){ Audit=0;Bike.bHideInstruments=true; }
     if(FParse::Param(FCommandLine::Get(),TEXT("WorkshopReview"))){ Audit=0;Bike.bHideInstruments=true; }
     if(FParse::Param(FCommandLine::Get(),TEXT("CircleReview"))) DriveFrame=1000;
     if(FParse::Param(FCommandLine::Get(),TEXT("DriveReview"))) DriveFrame=0;
@@ -108,6 +110,41 @@ TOptional<bool> URearlineQaComponent::BeforeMenu(APlayerController* PC, float De
         // Tests 60-68 equip and validate the separate procedural render path.
         if(!Audit)for(auto& Set:Bike.Outfit)for(int& Item:Set)Item=0;
         int Test=Audit/16,F=Audit++%16;
+        auto CheckStature=[&](){
+            const auto& Body=Bike.Geometry.bones;
+            const double Target=rl::anatomy(Bike.LoadedRider).back;
+            const double Length=(Body.chest-Body.hip).len();
+            UE_LOG(LogTemp,Display,TEXT("STATURE rider=%d bike=%d case=%d length=%.5f target=%.5f"),Bike.LoadedRider,Bike.BikeId,Test,Length,Target);
+            if(!FMath::IsFinite(Length)||FMath::Abs(Length-Target)>.001)
+                UE_LOG(LogTemp,Error,TEXT("STATURE_FAILED case=%d"),Test);
+        };
+        if(FParse::Param(FCommandLine::Get(),TEXT("FitReview"))){
+            if(Test>=9){UKismetSystemLibrary::QuitGame(this,PC,EQuitPreference::Quit,false);return true;}
+            const int Id=Test/3;
+            if(!F){
+                Bike.Page=ARearlinePawn::Panel::Ride;
+                Bike.RiderChoice=Id;
+                Bike.LoadRider(Id);
+                Bike.BikeId=Test%3;
+                auto& O=Bike.Outfit[Id];
+                O[0]=1+(Id+Bike.BikeId)%3;
+                O[1]=Id==0?2:Id==1?3:5;
+                O[2]=Id==1?3:2;
+                O[3]=Id==0?3:2;
+                O[4]=Id?0:3;
+                Bike.View.mode=5;Bike.View.inspect=false;
+                Bike.RestartRide(Bike.BikeId==0);
+                Bike.Simulation.advance(1.6,{});
+            }
+            Bike.Pose(DeltaSeconds);
+            if(F==13){
+                CheckStature();
+                if(!Bike.Jersey.IsValid()||Bike.PatternNow.Num()!=Bike.PatternRest.Num()||Bike.PatternNow.Num()<10000)
+                    UE_LOG(LogTemp,Error,TEXT("GARMENT_LOAD_FAILED fit=%d"),Test);
+                FScreenshotRequest::RequestScreenshot(false);
+            }
+            return true;
+        }
         if(Test>=60&&Test<63){
             int Id=Test-60;
             if(!F){
@@ -123,6 +160,7 @@ TOptional<bool> URearlineQaComponent::BeforeMenu(APlayerController* PC, float De
             }
             Bike.Pose(DeltaSeconds);
             if(F==13){
+                CheckStature();
                 UE_LOG(LogTemp,Display,TEXT("CLOSET_QA rider=%d meshes=%d"),Bike.LoadedRider,Bike.Clothing.Num());
                 FScreenshotRequest::RequestScreenshot(false);
             }
@@ -142,6 +180,7 @@ TOptional<bool> URearlineQaComponent::BeforeMenu(APlayerController* PC, float De
             if(Test>=66)Bike.Walker.step(Bike.Simulation,1./60.,1,0,0,false,false);
             Bike.Pose(DeltaSeconds);
             if(F==13){
+                CheckStature();
                 if(!Bike.Parts[rl::Rider]->IsVisible()||!Bike.Jersey.IsValid()||!Bike.Jersey->IsVisible()||
                    Bike.PatternNow.Num()<10000||Bike.PatternNow.Num()!=Bike.PatternRest.Num())
                     UE_LOG(LogTemp,Error,TEXT("GARMENT_LOAD_FAILED rider=%d walking=%d"),Id,Test>=66);
@@ -276,6 +315,7 @@ TOptional<bool> URearlineQaComponent::BeforeMenu(APlayerController* PC, float De
         }
         Bike.Pose(DeltaSeconds);
         if(F==13){
+            if(K==0)CheckStature();
             if(K==13){
                 const bool bVisible=Bike.WalkerBody.IsValid() && Bike.WalkerBody->IsVisible()
                     && Bike.BoundRider==Bike.LoadedRider;
@@ -474,6 +514,14 @@ void URearlineQaComponent::ApplyCamera(FMinimalViewInfo& OutResult) const
         OutResult.Location=ToEngine(Root.at({-1.42,Side*3.1,1.67}))*100.;
         OutResult.Rotation=(ToEngine(Root.at({.43,-.14,.91}))*100.-OutResult.Location).Rotation();
         OutResult.FOV=56.f;
+    }
+    if(Audit>0&&FParse::Param(FCommandLine::Get(),TEXT("FitReview"))){
+        const auto& Root=Bike.Geometry.frame[rl::Rider];
+        const auto Aim=ToEngine(Root.at(Bike.Geometry.bones.hip))*100.+FVector(0,0,20);
+        OutResult.Location=Aim+ToEngine(Root.dir({1.14,2.52,.47}))*100.;
+        OutResult.Rotation=(Aim-OutResult.Location).Rotation();
+        OutResult.FOV=49;
+        return;
     }
     if(Audit>63*16&&Audit<=69*16){
         const auto Aim=ToEngine(Bike.Geometry.frame[rl::Rider].at(Bike.Geometry.bones.hip))*100.+FVector(0,0,9);
