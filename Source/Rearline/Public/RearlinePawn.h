@@ -112,7 +112,8 @@ private:
     TArray<TObjectPtr<UStaticMeshComponent>> Gear;
 
     int32 RiderChoice=0,LoadedRider=0,SkinCount=0,IndexCount=0;
-    TArray<uint8> SkinData,Tailoring;
+    TArray<uint8> SkinData,Tailoring,PortraitData;
+    bool bPortrait=false;
     int FabricKey=-1;
     bool LoadRider(int32 Choice);
     void PoseRider();
@@ -131,7 +132,6 @@ private:
     TWeakObjectPtr<UProceduralMeshComponent> Jersey;
     TArray<FVector> PatternRest,PatternNow,PatternNormals,PatternDeformed;
     TArray<float> SleeveWeight;
-    TArray<uint8> DyeLight;
     FVector Hem=FVector::ZeroVector,HemVelocity=FVector::ZeroVector;
     void Drape(float Dt);
     void ApplyWalkerAnimation();

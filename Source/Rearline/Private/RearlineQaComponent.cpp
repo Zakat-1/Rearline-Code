@@ -23,6 +23,7 @@ void URearlineQaComponent::Configure()
     auto& Bike = *CastChecked<ARearlinePawn>(GetOwner());
     if(FParse::Param(FCommandLine::Get(),TEXT("WalkReview"))){ WalkFrame=0;Bike.bHideInstruments=true; }
     if(FParse::Param(FCommandLine::Get(),TEXT("MountReview"))){ MountFrame=0;Bike.bHideInstruments=true; }
+    if(FParse::Param(FCommandLine::Get(),TEXT("WardrobeSweep"))) { Audit=0;Bike.bHideInstruments=true; }
     if(FParse::Param(FCommandLine::Get(),TEXT("FitReview"))){ Audit=0;Bike.bHideInstruments=true; }
     if(FParse::Param(FCommandLine::Get(),TEXT("WorkshopReview"))){ Audit=0;Bike.bHideInstruments=true; }
     if(FParse::Param(FCommandLine::Get(),TEXT("CircleReview"))) DriveFrame=1000;
@@ -74,6 +75,9 @@ TOptional<bool> URearlineQaComponent::BeforeMenu(APlayerController* PC, float De
         if(Choice>=3){UKismetSystemLibrary::QuitGame(this,PC,EQuitPreference::Quit,false);return true;}
         auto& W=Bike.Walker;
         if(!F){
+            // This audit compares the stock skeletal skin to the mannequin.
+            // A saved custom outfit selects the separate procedural rig.
+            for(int& Item:Bike.Outfit[Choice])Item=0;
             Bike.RiderChoice=Choice;
             if(!Bike.LoadRider(Choice))UE_LOG(LogTemp,Error,TEXT("RIDER_LOAD_FAILED"));
             Bike.RestartRide(!Bike.BikeId);
@@ -109,6 +113,43 @@ TOptional<bool> URearlineQaComponent::BeforeMenu(APlayerController* PC, float De
         // Baseline must use stock meshes even if a player saved a custom outfit.
         // Tests 60-68 equip and validate the separate procedural render path.
         if(!Audit)for(auto& Set:Bike.Outfit)for(int& Item:Set)Item=0;
+        if(FParse::Param(FCommandLine::Get(),TEXT("WardrobeSweep"))){
+            // Exercise every shoe / trouser / top combination on all avatars.
+            // Cycle the remaining material slots without writing user settings.
+            constexpr int PerRider=13*9*5;
+            if(Audit>=3*PerRider){
+                UE_LOG(LogTemp,Display,TEXT("WARDROBE_DONE %d"),Audit);
+                UKismetSystemLibrary::QuitGame(this,PC,EQuitPreference::Quit,false);
+                return true;
+            }
+            const int Id=Audit/PerRider,Case=Audit%PerRider;
+            Bike.Page=ARearlinePawn::Panel::Ride;
+            Bike.RiderChoice=Id;
+            if(!Case||Case%(13*9)==0){
+                Bike.LoadRider(Id);
+                Bike.BikeId=(Case/(13*9)+Id)%3;
+                Bike.RestartRide(Bike.BikeId==0);
+                Bike.Simulation.advance(1.6,{});
+            }
+            auto& O=Bike.Outfit[Id];
+            O[0]=Case/(13*9); O[1]=Case%12;
+            O[2]=(Case/13)%9;O[3]=Case%13;
+            O[4]=Case%5;O[5]=Case%6;
+            Bike.View.mode=5;Bike.View.inspect=false;
+            Bike.Pose(DeltaSeconds);
+            auto* Mesh=Bike.Parts[rl::Rider].Get();
+            const int First=Id?int(Bike.IndexCount):0;
+            const auto Valid=[&](int Slot){
+                const auto* Section=Mesh->GetProcMeshSection(Slot);
+                return Section&&Section->ProcVertexBuffer.Num()>0&&Section->ProcIndexBuffer.Num()>0&&
+                       Section->SectionLocalBox.IsValid&&Mesh->GetMaterial(Slot)!=nullptr;
+            };
+            if(Bike.LoadedRider!=Id||(O[0]&&!Bike.Jersey.IsValid())||
+               (O[3]&&!Valid(First))||(O[2]&&!Valid(First+1)))
+                UE_LOG(LogTemp,Error,TEXT("WARDROBE_BAD id=%d case=%d"),Id,Case);
+            ++Audit;
+            return true;
+        }
         int Test=Audit/16,F=Audit++%16;
         auto CheckStature=[&](){
             const auto& Body=Bike.Geometry.bones;

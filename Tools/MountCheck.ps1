@@ -4,7 +4,8 @@ $Saved=Join-Path $Root 'Releases\Windows\Rearline\Saved'
 $Dir=Join-Path $Root 'BuildLocal'
 New-Item -Path $Dir -ItemType Directory -Force | Out-Null
 $Start=Get-Date
-$Process=Start-Process -FilePath $env:ComSpec -WorkingDirectory $Root -WindowStyle Hidden -ArgumentList '/d /c PlayDaylight.cmd -RenderOffScreen -NoLoadingScreen -NoSound -benchmark -benchmarkseconds=42 -fps=60 -unattended -NoCrashDialog -NoVSync -MountReview' -Wait -PassThru
+$Bin=Join-Path $Root 'Releases\Windows\Rearline\Binaries\Win64'
+$Process=Start-Process -FilePath "$Bin\Rearline.exe" -WorkingDirectory $Bin -WindowStyle Hidden -ArgumentList '/Game/Rearline/RL_Daylight -dx12 -sm6 -windowed -ResX=1920 -ResY=1080 -nosplash -NoAnalytics -RenderOffScreen -NoLoadingScreen -NoSound -benchmark -benchmarkseconds=42 -fps=60 -unattended -NoCrashDialog -NoVSync -MountReview' -Wait -PassThru
 if($Process.ExitCode){throw 'Daylight launch failed'}
 $Log=Join-Path $Dir 'MountReview.log'
 if((Get-Item "$Saved\Logs\Rearline.log").LastWriteTime -lt $Start){throw 'Stale log'}

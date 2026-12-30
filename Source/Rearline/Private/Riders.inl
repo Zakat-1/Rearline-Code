@@ -1,8 +1,8 @@
 #include "RideContacts.h"
 #include "RiderPoint.h"
 namespace {
-bool ReadSuit(int Choice,TArray<uint8>& Bytes,TArray<UMaterialInterface*>* Slots){
-        const FString File=FPaths::ProjectContentDir()/(Choice==1?TEXT("Riders/CJ.rig"):TEXT("Riders/Street.rig"));
+bool ReadSuit(int Choice,TArray<uint8>& Bytes,TArray<UMaterialInterface*>* Slots,const TCHAR* Pattern=nullptr){
+        const FString File=Pattern?FPaths::ProjectContentDir()/Pattern:FPaths::ProjectContentDir()/(Choice==1?TEXT("Riders/CJ.rig"):TEXT("Riders/Street.rig"));
         if(!FFileHelper::LoadFileToArray(Bytes,*File)||Bytes.Num()<16||FMemory::Memcmp(Bytes.GetData(),"RUV2",4))return false;
         const uint32* Counts=reinterpret_cast<const uint32*>(Bytes.GetData())+1;
         if(!Counts[0]||Counts[0]>100000||Counts[1]>800000||!Counts[2]||Counts[2]>32||
@@ -21,7 +21,15 @@ bool ReadSuit(int Choice,TArray<uint8>& Bytes,TArray<UMaterialInterface*>* Slots
             for(uint32 J=0;J<Range[2];++J)if(Indices[First+J]>=Range[1])return false;
             if(Slots){
             FString Path=FString::Printf(TEXT("/Game/Rearline/RiderMaps/M_R%d_%u"),Choice,Range[0]);
+            const uint32 Slot=Range[0];
+            const bool Detail=Choice==1?(Slot==1||Slot==2||Slot==3||Slot==7):Slot<=2;
+            if(Detail)Path=FString::Printf(TEXT("/Game/Rearline/Textiles/M_Detail_R%d_%u"),Choice,Slot);
             auto* Mat=LoadObject<UMaterialInterface>(nullptr,*Path);
+            if(!Mat&&Detail){
+                UE_LOG(LogTemp,Error,TEXT("GARMENT_LOAD_FAILED %s"),*Path);
+                Path=FString::Printf(TEXT("/Game/Rearline/RiderMaps/M_R%d_%u"),Choice,Slot);
+                Mat=LoadObject<UMaterialInterface>(nullptr,*Path);
+            }
             if(!Mat)return false;
             Slots->Add(Mat);
             }
@@ -41,6 +49,7 @@ bool ARearlinePawn::LoadRider(int32 Choice){
         for(int32 I=0;I<Materials.Num();++I)Parts[rl::Rider]->SetMaterial(I,Materials[I]);
         SkinCount=Counts[0];IndexCount=Counts[2];SkinData=MoveTemp(Bytes);
     }else SkinData.Reset();
+    Tailoring.Reset();PortraitData.Reset();bPortrait=false;FabricKey=-1;
     Parts[rl::Rider]->ClearAllMeshSections();
     LoadedRider=Choice;
     Simulation.avatar=Choice;
@@ -101,19 +110,49 @@ void ARearlinePawn::PoseRider(){
         Bones[K+4]=Basis{}.child(B.ankle[J],B.shoe[J]);
     }
     const auto& Wear=Outfit[LoadedRider];
+    // Sample the vehicle envelope once per leg. Keep boot soles rigid and
+    // fade the cuff correction into the knee as the foot lifts off the peg.
+    const auto& Shell=bodywork(Simulation.vehicle);
+    double Ease[2]{},Flex[2]{};
+    for(int Leg=0;Leg<2;++Leg){
+        const Vec Shin=B.ankle[Leg]-B.knee[Leg];
+        Flex[Leg]=smooth(.5*(1.-dot(Shin.unit(),(B.knee[Leg]-B.thigh[Leg]).unit())));
+        if(Walker.active()||Simulation.s.crashed)continue;
+        const double Sign=Leg?1.:-1.;
+        for(double T:{.55,.72,.86,1.}){
+            const Vec Sample=B.knee[Leg]+Shin*T;
+            const double Width=Shell.halfWidth(Sample);
+            if(Width>0)Ease[Leg]=std::max(Ease[Leg],Width+.043-Sign*Sample.y);
+        }
+        Ease[Leg]=clamp(Ease[Leg],0.,.061)*smooth((Sign*B.ankle[Leg].y-.055)/.075);
+    }
     auto* Component=Parts[Rider].Get();
+    // Hysteresis prevents rebuilding the mesh every frame near the threshold.
+    const double Distance=(CameraState.eye-Geometry.frame[Rider].at(B.chest)).len();
+    const bool Close=LoadedRider&&(Page==Panel::Closet||
+        (View.mode!=1&&Distance<(bPortrait?2.45:2.05)));
+    if(Close&&!PortraitData.Num()){
+        const TCHAR* NearFile=LoadedRider==1?TEXT("Riders/CJNear.cut"):TEXT("Riders/StreetNear.cut");
+        if(!ReadSuit(LoadedRider,PortraitData,nullptr,NearFile)){
+            UE_LOG(LogTemp,Error,TEXT("GARMENT_LOAD_FAILED portrait"));
+            PortraitData.Reset();
+        }
+    }
+    const bool Detail=Close&&PortraitData.Num()>0;
+    if(bPortrait!=Detail){Component->ClearAllMeshSections();bPortrait=Detail;}
+    const auto& ActiveSkin=bPortrait?PortraitData:SkinData;
     const int CurrentKey=Wear[2]*16+Wear[3];
     if(FabricKey!=CurrentKey){
         Component->ClearAllMeshSections();FabricKey=CurrentKey;
-        if(CurrentKey&&!Tailoring.Num()&&!ReadSuit(1,Tailoring,nullptr)){
-            Tailoring.Reset();UE_LOG(LogTemp,Error,TEXT("Cannot read wardrobe geometry"));
+        const TCHAR* Pattern[]={TEXT("Riders/Circuit.cut"),TEXT("Riders/West.cut"),TEXT("Riders/Alpine.cut")};
+        if(CurrentKey&&!Tailoring.Num()&&!ReadSuit(0,Tailoring,nullptr,Pattern[LoadedRider])){
+            Tailoring.Reset();UE_LOG(LogTemp,Error,TEXT("GARMENT_LOAD_FAILED lower"));
         }
     }
-    if(CurrentKey&&!DyeLight.Num())FFileHelper::LoadFileToArray(DyeLight,*(FPaths::ProjectContentDir()/TEXT("Riders/Dye.cut")));
-    int DetailOffset=0;
+
     for(int Pass=0;Pass<=1;Pass++){
     if(Pass?(!CurrentKey||!Tailoring.Num()):!LoadedRider)continue;
-    const auto* Header=reinterpret_cast<const uint32*>((Pass?Tailoring:SkinData).GetData());
+    const auto* Header=reinterpret_cast<const uint32*>((Pass?Tailoring:ActiveSkin).GetData());
     const int SectionCount=Header[3];
     const auto* Range=Header+4;
     const auto* Data=reinterpret_cast<const FBoundPoint*>(Range+3*SectionCount);
@@ -124,13 +163,20 @@ void ARearlinePawn::PoseRider(){
         const int32 Count=Range[1];
         const bool Boots=Range[0]==0;
         const int Option=Boots?Wear[3]:Range[0]==4?Wear[2]:0;
-        const int DetailBase=DetailOffset;
-        if(Pass&&(Boots||Range[0]==4))DetailOffset+=Count;
         if((Pass&&!Option)||(!Pass&&LoadedRider==1&&Option)){
             Data+=Count;Index+=Range[2];continue;
         }
         const int Slot=Pass?(LoadedRider?IndexCount:0)+(Boots?0:1):SourceSlot;
-        const bool Create=!Component->GetProcMeshSection(Slot);
+        const bool Hair=LoadedRider==1?Range[0]==1:(Range[0]==1||Range[0]==2);
+        const bool Hidden=!Pass&&((LoadedRider==1&&Range[0]==8&&Wear[0])||
+            (LoadedRider==2&&Range[0]==3&&Wear[2])||(Hair&&(Wear[4]||HideHead)));
+        auto* Existing=Component->GetProcMeshSection(Slot);
+        if(Hidden){
+            if(Existing)Component->SetMeshSectionVisible(Slot,false);
+            Data+=Count;Index+=Range[2];continue;
+        }
+        // Creating a later section can leave an empty slot for hidden hair.
+        const bool Create=!Existing||Existing->ProcVertexBuffer.IsEmpty();
         TArray<FVector2D> UV;
         TArray<int32> Faces;
         const bool Authored=Pass&&Option==1;
@@ -138,7 +184,9 @@ void ARearlinePawn::PoseRider(){
         if(Create&&Pass){
             UMaterialInterface* Mat=Authored?LoadObject<UMaterialInterface>(nullptr,Boots?TEXT("/Game/Rearline/RiderMaps/M_R1_0.M_R1_0"):TEXT("/Game/Rearline/RiderMaps/M_R1_4.M_R1_4")):Surface.Get();
             if(!Authored){
-                auto* Finish=LoadObject<UMaterialInterface>(nullptr,Boots?TEXT("/Game/Rearline/Textiles/M_Shoes"):TEXT("/Game/Rearline/Textiles/M_Denim"));
+                const TCHAR* Collection[]={TEXT("Circuit"),TEXT("West"),TEXT("Alpine")};
+                const FString Path=FString::Printf(TEXT("/Game/Rearline/Textiles/M_%s%s"),Collection[LoadedRider],Boots?TEXT("Boot"):TEXT("Twill"));
+                auto* Finish=LoadObject<UMaterialInterface>(nullptr,*Path);
                 if(Finish){Textured=true;Mat=Finish;}
                 else UE_LOG(LogTemp,Error,TEXT("GARMENT_LOAD_FAILED denim"));
             }
@@ -163,34 +211,46 @@ void ARearlinePawn::PoseRider(){
                 if(!Pass&&Id==0&&Wear[0]){
                     // Only trim vertices outside the garment lining. Scaling an entire
                     // torso also pulls the pelvis and exposed collar into the spine.
-                    const double Depth=Wear[0]==1||Wear[0]==4?.128:.115;
-                    const double Width=Wear[0]==3?.163:.187;
+                    const bool Fitted=LoadedRider==1;
+                    const double Depth=(Wear[0]==1||Wear[0]==4?.128:.115)*(Fitted?.91:1.);
+                    const double Width=Fitted?.148:Wear[0]==3?.163:.187;
                     const double Radius=std::hypot(Local.x/Depth,Local.y/Width);
-                    const double Collar=smooth((Local.z-(Wear[0]==3?.87:1.01))/.16);
+                    const double Collar=smooth((Local.z-1.10)/.09);
+                    const double Neck=smooth((Local.z-.95)/.14)*(1.-Collar);
                     Inner=mix(1./std::max(1.,Radius),1.,Collar);
+                    if(Fitted)Inner=mix(Inner,1./std::max(1.,std::hypot(Local.x/.073,Local.y/.063)),Collar);
+                    if(Wear[0]!=3)Inner=mix(Inner,1./std::max(1.,std::hypot(Local.x/.073,Local.y/.063)),Neck);
                     if(Wear[0]!=3&&std::abs(Local.y)>.095){
                         const double Covered=smooth((std::abs(Local.y)-.095)/.045)*smooth((Local.z-.8)/.18);
-                        Local.z-=Covered*std::max(0.,Local.z-1.015);
+                        Local.z-=Covered*std::max(0.,Local.z-.965);
                     }
                 }
                 if(Id==1&&Wear[4]){Inner=.35;Local.z*=.5;}
-                if(LimbId==2&&Wear[0]&&Wear[0]!=3)Inner=Wear[0]==2?.61+.39*smooth((Local.z-.37)/.19):.52;
+                if(LimbId==2&&Wear[0]&&Wear[0]!=3){
+                    const double SleeveExit=Wear[0]==2?(LoadedRider==1?smooth((Local.z-.39)/.14):smooth((Local.z-.35)/.21)):0.;
+                    Inner=mix(.43,1.,SleeveExit);
+                    // Tuck just the hidden shoulder cap into the armhole.
+                    Local.z+=.105*(1.-smooth((Local.z+.21)/.48));
+                }
+                if(LimbId==2&&Wear[0]==3)
+                    Inner=1.-.15*smooth((.29-Local.z)/.37);
                 if(LimbId==3&&(Wear[0]==1||Wear[0]==4))Inner=.5+.5*smooth((Local.z-.78)/.21);
                 if(!Pass&&(LimbId==4||LimbId==5)&&Wear[2])Inner=.49;
                 if(!Pass&&LimbId==6&&Wear[3]){Inner=.35;Local.z*=.45;}
                 if(!Pass&&LimbId==5&&Wear[3])Inner*=1.-.6*smooth((Local.z-.81)/.18);
                 if(Pass&&!Boots&&Wear[0]){
                     // Tuck the waistband under the top and blend out towards the knees.
-                    if(!Id)Inner=.84;
+                    if(!Id)Inner=Wear[0]==3?.73:.80;
                     if(LimbId==4)Inner=.84+.16*smooth(Local.z/.38);
                 }
                 if(Pass&&!Boots&&LimbId>=4&&LimbId<=5&&Option>=4&&Option<=6)Inner*=1.06;
+
                 if(Pass&&!Boots&&(LimbId==4||LimbId==5)){
-                    const double Rise=LimbId==4?Local.z:1.+Local.z;
-                    const double Calf=smooth((Rise-.85)/.95);
-                    // Articulated taper, relaxed straight leg, slim cuff.
-                    if(!LoadedRider)Inner*=1.+.042*std::exp(-24.*(Rise-1.)*(Rise-1.))-.08*Calf;
-                    if(LoadedRider==2)Inner*=1.-.16*Calf;
+                    const double Joint=LimbId==4?Local.z-1.:Local.z;
+                    const double Stretch=Flex[Id>=7]*(1.-smooth(std::abs(Joint)/.42));
+                    // Cloth bunches behind a flexed knee, with a shallower front crease.
+                    const double Fold=std::sin(34.*Joint+Local.y*21.);
+                    Inner+=Stretch*(.042+Fold*(.018+.046*smooth(-Local.x/.08)));
                 }
                 Local.x*=Inner;Local.y*=Inner;
                 auto Normal=[&](const Basis& Frame){return Frame.x*R[3]+Frame.y*R[4]+Frame.z.unit()*R[5];};
@@ -211,7 +271,7 @@ void ARearlinePawn::PoseRider(){
                     Point=lerp(Point,Pivot+Turn*(Point-Pivot),T);
                     Direction=lerp(Direction,Turn*Direction,T);
                 }
-                if((Id==3||Id==8)&&R[2]>.75 && Alpha<1 && Walker.blend<1){
+                if((Id==3||Id==8)&&R[2]>.72 && Alpha<1 && Walker.blend<1){
                     // Rigid bend about the palm rather than collapsing fingertips onto a ring.
                     const int JHand=Id==8;
                     const double hold=(1.-Simulation.s.posture.released[JHand])*(1.-Walker.blend)*
@@ -237,9 +297,11 @@ void ARearlinePawn::PoseRider(){
                     const Vec Radial=Grip*Vec{std::sin(Arc),0,std::cos(Arc)};
                     const Vec Axis=Grip*Y;
                     const Vec Tangent=cross(Axis,Radial);
-                    const Vec Target=B.wrist[JHand]+Axis*Width+Tangent*std::min(Run,0.)+
+                    const Vec Approach=(B.wrist[JHand]-B.elbow[JHand]).unit();
+                    const double Bend=smooth(-Run/Body.palm);
+                    const Vec Target=B.wrist[JHand]+Axis*Width+lerp(Tangent,Approach,Bend)*std::min(Run,0.)+
                         Radial*(Radius+.014*std::tanh(Thickness/.018));
-                    const double Influence=hold*smooth((R[2]-.51)/.63);
+                    const double Influence=hold*smooth((R[2]-.72)/.39);
                     Point=lerp(Point,Target,Influence);
                     const Vec LocalN{R[3],R[4],R[5]};
                     Direction=lerp(Direction,Tangent*dot(LocalN,Long)+Axis*dot(LocalN,Wide)+Radial*dot(LocalN,Back),Influence);
@@ -267,6 +329,16 @@ void ARearlinePawn::PoseRider(){
                     }
                 }
             }
+            if(Pass||(LoadedRider==1&&(Boots||Range[0]==4))){
+                double Shift=0.;
+                for(int J=0;J<2;++J){
+                    const int Id=V.Bone[J],Leg=Id>=7,LimbId=Id-5*Leg;
+                    if(LimbId<5)continue;
+                    const double Along=LimbId==6?1.:smooth((V.Record[J][2]-.10)/.74);
+                    Shift+=(J?V.Blend:1.-V.Blend)*(Leg?1.:-1.)*Ease[Leg]*Along;
+                }
+                P.y+=Boots?clamp(Shift,-.012,.012):Shift;
+            }
             if(HideHead&&V.Bone[0]==1)P=B.chest;
             N=N.unit();
             const auto& F=Bones[V.Bone[0]];
@@ -279,21 +351,14 @@ void ARearlinePawn::PoseRider(){
                 uint32 RGB=Boots?Shoe[Option]:Dye[Option];
                 const auto* R=V.Record[0];
                 if(Boots&&V.Bone[0]>=6&&R[2]<-.062)RGB=Option%2?0xe8e8df:0x15161a;
-                const float Luma=DyeLight.IsValidIndex(DetailBase+I)?DyeLight[DetailBase+I]/(Boots?108.f:55.f):1.f;
-                const float Light=FMath::Clamp(Boots?Luma*Luma:.28f+.62f*Luma,.20f,2.f);
-                auto C=FLinearColor::FromSRGBColor(FColor(RGB>>16,(RGB>>8)&255,RGB&255))*(Textured?1.f:Light);
+                if(Boots&&V.Tangent[3]>1.5f)RGB=Option==2?0x282831:0xf2eee6;
+                auto C=FLinearColor::FromSRGBColor(FColor(RGB>>16,(RGB>>8)&255,RGB&255));
                 C.A=1;Dyes.Add(C.ToFColor(false));if(Textured)UV.Emplace(V.UV[0],V.UV[1]);else UV.Emplace(Boots?.52:.88,0);
             }else if(Create)UV.Emplace(V.UV[0],V.UV[1]);
         }
         if(Create)Component->CreateMeshSection(Slot,UpdatePositions,Faces,UpdateNormals,UV,Dyes,Tangents,false);
         else Component->UpdateMeshSection(Slot,UpdatePositions,UpdateNormals,{},{},Tangents);
-        if(!Pass){
-            // Slot 8 is CJ's original white undershirt. Street's shorts are
-            // a separate section too. Never stack two pieces in the same slot.
-            const bool Underlayer=(LoadedRider==1&&Range[0]==8&&Wear[0])||
-                                  (LoadedRider==2&&Range[0]==3&&Wear[2]);
-            Component->SetMeshSectionVisible(Slot,!Underlayer);
-        }
+        if(!Pass)Component->SetMeshSectionVisible(Slot,true);
         Data+=Count;Index+=Range[2];
     }
     }

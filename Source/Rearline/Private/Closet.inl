@@ -125,6 +125,16 @@ void ARearlinePawn::FitGear(){
                 }
                 auto& V=S.ProcVertexBuffer.AddDefaulted_GetRef();
                 V.Position={R.Shift+R.X*C*(1+Fold),R.Y*D*(1+Fold),R.Z};
+                if(Part==2||Part==8||Part==3||Part==9){
+                    const bool Upper=Part==2||Part==8;
+                    const double Outer=(Part>=8?1.:-1.)*D;
+                    const auto Bell=[](double U){return FMath::Exp(-U*U);};
+                    const double Flexor=Bell((R.Z-(Upper?15.:8.))/(Upper?8.:6.))*FMath::Max(0.,-C);
+                    const double Extensor=Bell((R.Z-(Upper?12.:6.))/8.)*FMath::Max(0.,Outer);
+                    const double Tendon=Bell((R.Z-21.)/6.)*FMath::Cos(4.*A+.07*R.Z);
+                    V.Position.X+=C*(Flexor*.82+Extensor*.31+Tendon*.12);
+                    V.Position.Y+=D*(Extensor*.58-Flexor*.32+Tendon*.15);
+                }
                 V.Color=FColor::White;V.Normal=FVector(C/R.X,D/R.Y,0).GetSafeNormal();S.SectionLocalBox+=V.Position;
                 if(Start){
                     int L=Start+J,H=Start+(J+1)%N;
@@ -170,13 +180,13 @@ void ARearlinePawn::FitGear(){
     };
     if(Top){
         const TCHAR* Suffix[]={TEXT(".cut"),TEXT("CJ.cut"),TEXT("Street.cut")};
-        FString CutName=FString(Hood?TEXT("Heavy"):Top==2?TEXT("Box"):TEXT("Track"))+Suffix[LoadedRider];
+        FString CutName=FString(Top==4?TEXT("Stripe"):Hood?TEXT("Heavy"):Top==2?TEXT("Box"):TEXT("Track"))+Suffix[LoadedRider];
         if(!ImportCut(*CutName,0,Fabric,.86f)){
             UE_LOG(LogTemp,Error,TEXT("GARMENT_LOAD_FAILED %d"),Top);
             Gear[0]->SetVisibility(!LoadedRider&&!Hide);
             return;
         }
-        const double W=(Hood?22.:Top==2?20.5:19.)+(LoadedRider==1?.35:LoadedRider==2?1.1:0.);
+        const double W=(Top==4?21.5:Hood?22.:Top==2?20.5:19.)+(LoadedRider==1?.35:LoadedRider==2?1.1:0.);
         const double Depth=(Hood?14.5:13.5)+(LoadedRider==1?.65:LoadedRider==2?.95:0.);
         if(!LoadedRider)Cut(0,0x15161a,{{43,8,9},{47,7,8},{54,6,7},{56,5,6}},.65f);
         if(Hood){
@@ -217,16 +227,33 @@ void ARearlinePawn::FitGear(){
     }
     for(int K:{2,8}){
         if(Top){
-            if(!LoadedRider&&!Hood)Cut(K,Top!=3?Fabric:Skin,{{-6,1,1},{-4,5,5},{1,7,7},{10,7,7},{17,6.5,6.5},{22,Top==2?4.:6.,Top==2?4.:6.},{31,Top==2?3.:5.,Top==2?3.:5.},{35,Top==2?2.:4.,Top==2?2.:4.},{37,1,1}});
-            if(!LoadedRider&&Top==2)Cut(K,Skin,{{16,6.9,6.9},{20,7,7},{24,6.5,6.5},{32,5.6,5.6},{36,4,4},{38,1,1}});
-            if(!LoadedRider&&!Hood)Cut(K+1,Skin,{{-4,2,2},{0,5.4,5.4},{4,5.9,5.9},{10,5.7,5.7},{17,4.4,4.4},{25,3.8,3.8},{30,3,3}});
+            if(!LoadedRider&&Top==3)Cut(K,Skin,{{-6,1,1},{-4,5,5},{1,7,7},{8,7.2,6.8},{14,6.6,5.5},{20,6.3,5.2},{26,5.7,4.7},{31,5.,4.8},{34,4.,4.2},{37,1,1}},.64f);
+            if(!LoadedRider&&Top==2)Cut(K,Skin,{{13,5.9,5.6},{20,6.3,5.2},{26,5.7,4.7},{31,5.,4.8},{34,4.,4.2},{37,1,1}},.64f);
+            if(!LoadedRider&&!Hood)Cut(K+1,Skin,{{-4,2,2},{0,4.9,4.5},{4,5.4,4.9},{9,5.3,4.7},{14,4.7,4.2},{20,3.7,3.6},{25,3.1,3.7},{30,2.7,3.2}},.64f);
         }
     }
     if(Head){
-        Cut(1,0x111217,{{-21,9,9},{-18,8,8},{-16,7,7},{-14,6.6,7},{-12,7,7},{-11,7.6,7.5,1},{-10,8,8,2},{-9,9,8.5,2},{-8,10,9,2},{-4,11,10,2},{0,12,10,1},{7,12,10},{12,8,8},{15,1,1}});
+        Cut(1,0x16171b,{{-24,4,5,-4},{-22,5.5,6,-3.6},{-20,6.2,6.5,-3.2},{-18,6.6,6.8,-2.8},{-16,6.4,6.7,-2.2},{-14,6.6,7,-1.7},{-12,7,7,-1},{-11,7.6,7.5,1},{-10,8,8,2},{-9,9,8.5,2},{-8,10,9,2},{-4,11,10,2},{0,12,10,1},{7,12,10},{12,8,8},{15,1,1}});
         if(Head>1){
-            Cut(1,Head==4?0xf0f0eb:0x171b23,{{0,17,14},{1,17,14},{2,15,13},{8,14,12},{12,11,10},{15,7,7},{16,.1,.1}},.31f);
-            Cut(1,0x111215,{{-.6,17.1,14.3},{.4,17.5,14.5},{1.4,17.1,14.3}},.5f);
+            FProcMeshSection Dome;
+            constexpr int Segments=72,Levels=28;
+            for(int H=0;H<=Levels;++H){
+                const double T=H*(PI*.5)/Levels,C=FMath::Max(.001,FMath::Cos(T)),Z=FMath::Sin(T);
+                for(int J=0;J<Segments;++J){
+                    const double A=J*2.*PI/Segments,X=FMath::Cos(A),Y=FMath::Sin(A);
+                    auto& V=Dome.ProcVertexBuffer.AddDefaulted_GetRef();
+                    V.Position={15.35*C*X-.8*Z,13.35*C*Y,.55+15.2*Z};
+                    V.Normal=FVector(C*X/15.35,C*Y/13.35,(Z+.8*C*X/15.35)/15.2).GetSafeNormal();
+                    V.Color=FColor::White;
+                    Dome.SectionLocalBox+=V.Position;
+                    if(H){
+                        const int L=H*Segments+J,R=H*Segments+(J+1)%Segments;
+                        for(int Id:{L-Segments,L,R,R,R-Segments,L-Segments})Dome.ProcIndexBuffer.Add(Id);
+                    }
+                }
+            }
+            Add(1,Dome,Head==4?0xf0f0eb:0x171b23,.36f);
+            Cut(1,0x111215,{{-.45,14.8,13.0},{-.32,16.9,14.3},{-.1,17.15,14.48},{.2,17.1,14.46},{.4,16.9,14.3},{.83,15.2,13.2}},.54f);
             Cut(1,0x24252a,{{-4.8,12.4,11.8,-.4},{-.6,12.4,11.8,-.4}},.6f);
         }
         if(!ImportCut(TEXT("rim.cut"),1,0x151721,.34f) ||
@@ -264,6 +291,11 @@ void ARearlinePawn::Drape(float Dt){
         const auto Axis=ToEngine((Body.knee[Side]-Body.thigh[Side]).unit());
         Lap[Side]=FMath::SmoothStep(.18,.93,Root.InverseTransformVectorNoScale(Axis).X);
     }
+    double ElbowFlex[2]{};
+    for(int J=0;J<2;++J){
+        const auto& B=Geometry.bones;
+        ElbowFlex[J]=rl::smooth(.5*(1.-rl::dot((B.elbow[J]-B.shoulder[J]).unit(),(B.wrist[J]-B.elbow[J]).unit())));
+    }
     for(int I=0;I<PatternRest.Num();I++){
         FVector P=PatternRest[I],N=PatternNormals[I];
         const double W=FMath::Max(0.f,SleeveWeight[I]);
@@ -272,6 +304,11 @@ void ARearlinePawn::Drape(float Dt){
             const double Side=Arm?1.:-1.;
             constexpr double C=.92490905986,S=.38018841512;
             const FVector Along(0,Side*S,-C),Across(0,C,Side*S);
+            const double FromElbow=((P-FVector(0,Side*19,41.5))|Along)-32.3;
+            if(FMath::Abs(FromElbow)<11.){
+                const double Bunch=ElbowFlex[Arm/2]*W*(1.-FMath::SmoothStep(0.,11.,FMath::Abs(FromElbow)));
+                P+=N*(Bunch*(.32+.51*FMath::Sin(FromElbow*1.35+.27*P.X)));
+            }
             const FVector D=P-FVector(0,Side*19,41.5);
             const double Length=D|Along;
             const double Flex=FMath::SmoothStep(26.,38.,Length);
