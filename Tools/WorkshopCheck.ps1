@@ -13,19 +13,31 @@ if(!$FromCapture){
     if($Process.ExitCode){throw 'Workshop review failed'}
     Copy-Item "$Base\Saved\Logs\Rearline.log" $Log
     $Shots=@(Get-ChildItem "$Base\Saved\Screenshots\Windows" -Filter 'ScreenShot*.png'|Where-Object LastWriteTime -ge $Start|Sort-Object LastWriteTime)
-    if($Shots.Count -ne 60){throw "Unexpected frame count $($Shots.Count)"}
-    for($I=0;$I -lt 60;$I++){Copy-Item -LiteralPath $Shots[$I].FullName -Destination "$Dir\Pose$I.png"}
+    if($Shots.Count -ne 69){throw "Unexpected frame count $($Shots.Count)"}
+    for($I=0;$I -lt 69;$I++){Copy-Item -LiteralPath $Shots[$I].FullName -Destination "$Dir\Pose$I.png"}
+}
+if(Select-String -Path $Log -Pattern 'OUTFIT_SAVE_FAILED|GARMENT_LOAD_FAILED|Cannot read wardrobe geometry' -Quiet){throw "Wardrobe asset or storage failure"}
+foreach($Item in 'Heavy','Box','Track','rim','glass','Dye'){
+    $Asset="Content/Riders/$Item.cut"
+    $Source=Get-FileHash (Join-Path $Root $Asset)
+    $Installed=Get-FileHash (Join-Path $Root "Releases/Windows/Rearline/$Asset")
+    if($Source.Hash -ne $Installed.Hash){throw "Stale wardrobe asset $Item"}
 }
 if(@(Select-String -Path $Log -Pattern 'WALKER_QA rider=[012] visible=1 mannequin=0 anim=ABP_RearlineWalker_C').Count -ne 3){
     throw 'Expected three visible riders driven by the hidden walker animation'
 }
 foreach($Id in 0..2){
+    foreach($Walk in 0,1){
+        if(!(Select-String -Path $Log -Pattern "WEAR_TEST id=$Id walk=$Walk sections=[1-9]" -Quiet)){throw "Rider outfit $Id / $Walk"}
+    }
+    if(!(Select-String -Path $Log -Pattern "CLOSET_QA rider=$Id meshes=[1-9]" -Quiet)){throw "Closet $Id"}
     if($Cast -and !(Select-String -Path $Log -Pattern "WALKER_QA rider=$Id visible=1" -Quiet)){throw "Missing on-foot rider $Id"}
     if($Cast -and !(Select-String -Path $Log -Pattern "RIDER_SELECTED id=$Id" -Quiet)){throw "Missing rider $Id"}
     foreach($Case in 17,18){
         if(!(Select-String -Path $Log -Pattern "TOUCH model=$Id case=$Case load=[1-9]" -Quiet)){throw "No palm contact for model $Id case $Case"}
     }
     if(!(Select-String -Path $Log -Pattern "TOUCH model=$Id case=19 load=0.000 weave=(0\.9[0-9]|1\.00)" -Quiet)){throw "Missing weave on model $Id"}
+    if(!(Select-String -Path $Log -Pattern "VINYL_QA bike=$Id verified=1 placed=1" -Quiet)){throw "Vinyl projection $Id"}
     if(!(Select-String -Path $Log -Pattern "PRESET_TEST bike=$Id valid=1 camera=5" -Quiet)){throw "Preset/camera $Id"}
     if(!(Select-String -Path $Log -Pattern "FINISH bike=$Id .*rail=0 mask=1fdf" -Quiet)){throw "Missing paint group $Id"}
 }
@@ -52,4 +64,4 @@ foreach($K in 0..19){
     $Html+='</article>'
 }
 Set-Content -LiteralPath "$Dir\Review.html" -Value ($Html+'</html>') -Encoding UTF8
-Write-Output '60 shots, 3 presets, 3 camera restores verified'
+Write-Output '69 shots, 3 outfits on foot and mounted, 3 vinyl projections, 3 presets, 3 camera restores verified'

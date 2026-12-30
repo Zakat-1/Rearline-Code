@@ -234,6 +234,7 @@ void ARearlinePawn::RestartRide(bool bScooter)
         if (Index==rl::Moving || Index==rl::Rider) Parts[Index]->ClearAllMeshSections();
         if (Index!=rl::Rider && Index!=rl::Moving && !(Geometry.authoredRider && Index==rl::Helmet)) Upload(Index);
     }
+    Workshop->Studio(Page==Panel::Paint||Page==Panel::Closet);
     Workshop->BuildFinish();
     View.snap = true;
     View.intro = 0;
@@ -337,10 +338,12 @@ void ARearlinePawn::Pose(float DeltaSeconds)
     for (int32 Index=0;Index<rl::PartCount;++Index)
     {
         const rl::Basis& F=Geometry.frame[Index];
-        Parts[Index]->SetWorldLocationAndRotation(ToEngine(F.p)*100.0,
+        Parts[Index]->SetWorldLocationAndRotation(ToEngine(F.p)*100.0+(Page==Panel::Paint&&Index>=rl::Chassis&&Index<=rl::Moving?FVector(0,0,5000):FVector::ZeroVector),
             FRotationMatrix::MakeFromXZ(ToEngine(F.x),ToEngine(F.z)).ToQuat());
     }
-    const bool Walking=Walker.blend==1. && !View.inspect && BoundRider==LoadedRider && WalkerBody.IsValid();
+    if(Page==Panel::Closet){Dress();return;}
+    if(View.inspect)FitGear();
+    const bool Walking=!Dressed() && Walker.blend==1. && !View.inspect && BoundRider==LoadedRider && WalkerBody.IsValid();
     Parts[rl::Rider]->SetVisibility(!View.inspect && !Walking);
     if(WalkerBody.IsValid() && !Walking)WalkerBody->SetVisibility(false);
     Parts[rl::Helmet]->SetVisibility(!View.inspect && (View.mode!=1 || Simulation.s.crashed));
@@ -378,7 +381,7 @@ void ARearlinePawn::Pose(float DeltaSeconds)
         for(auto& Piece:Gear)Piece->SetVisibility(false);
     }else if(LoadedRider){
         for(auto& Piece:Gear)Piece->SetVisibility(false);
-        if(!View.inspect && !bWalkerPosePending)PoseRider();
+        if(!View.inspect && !bWalkerPosePending){PoseRider();UpdateGear();}
     }else if(Geometry.authoredRider && !bWalkerPosePending)UpdateGear();
     Workshop->FlexTail();
     Vfx->UpdateScrape();
@@ -558,8 +561,8 @@ void ARearlinePawn::CalcCamera(float DeltaTime,FMinimalViewInfo& OutResult)
         if(Page==Panel::Paint){
             Shop.Focus(BikeId,DeltaTime);
             double Yaw=GarageYaw;
-            auto Point=ToEngine(B.at({Shop.Aim.X*.01,0,Shop.Aim.Z*.01}))*100.;
-            OutResult.Location=Point+ToEngine(B.dir({.957*std::cos(Yaw),.957*std::sin(Yaw),.29}))*Shop.Depth;
+            auto Point=ToEngine(B.at({Shop.Aim.X*.01,0,Shop.Aim.Z*.01}))*100.+FVector(0,0,5000);
+            OutResult.Location=Point+ToEngine(B.dir({std::cos(Shop.Elevation)*std::cos(Yaw),std::cos(Shop.Elevation)*std::sin(Yaw),std::sin(Shop.Elevation)}))*Shop.Depth;
             OutResult.Rotation=(Point-OutResult.Location).Rotation();
             OutResult.Rotation.Yaw-=9.5;
             OutResult.FOV=54;
@@ -575,8 +578,26 @@ void ARearlinePawn::CalcCamera(float DeltaTime,FMinimalViewInfo& OutResult)
 #if !UE_BUILD_SHIPPING
     Qa->ApplyCamera(OutResult);
 #endif
+    if(Page==Panel::Closet){
+        const auto& Base=Geometry.frame[rl::Chassis];
+        FVector Target=ToEngine(Base.at({.63,0,.91}))*100.+FVector(0,0,5000);
+        const double Focus[]={148,131,131,56,17,161,128};
+        Target.Z+=(Focus[Row]-91)*FMath::Clamp((1.-FitZoom)*1.6,0.,1.);
+        OutResult.Location=Target+FVector(FMath::Cos(GarageYaw),FMath::Sin(GarageYaw),.035)*408.*FitZoom;
+        OutResult.Rotation=(Target-OutResult.Location).Rotation();
+        OutResult.Rotation.Yaw-=8;
+        OutResult.FOV=49;
+    }
     OutResult.PostProcessBlendWeight=1.f;
     auto& Post=OutResult.PostProcessSettings;
+    if(Page==Panel::Closet||Page==Panel::Paint){
+        Post.bOverride_DepthOfFieldFocalDistance=true;
+        Post.DepthOfFieldFocalDistance=Page==Panel::Closet?408.f*FitZoom:float(Shop.Depth);
+        Post.bOverride_DepthOfFieldFstop=true;
+        Post.DepthOfFieldFstop=Page==Panel::Closet?1.8f:3.2f;
+        Post.bOverride_VignetteIntensity=true;Post.VignetteIntensity=.48f;
+        Post.bOverride_BloomIntensity=true;Post.BloomIntensity=.24f;
+    }
     Post.bOverride_MotionBlurAmount=true;
     Post.MotionBlurAmount=View.inspect?0.f:Blur*FMath::SmoothStep(10.f,65.f,SpeedKmh);
 }

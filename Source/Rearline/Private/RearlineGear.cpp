@@ -4,6 +4,7 @@
 #include "Components/SkeletalMeshComponent.h"
 
 #include "Engine/SkeletalMesh.h"
+#include "Engine/World.h"
 
 namespace {
 rl::Rot BlendRotation(rl::Rot A,rl::Rot B,double Alpha)
@@ -18,14 +19,14 @@ void ARearlinePawn::ApplyWalkerAnimation()
     using namespace rl;
     if(!bWalkerPosePending)return;
     bWalkerPosePending=false;
-    if(Walker.blend==1. && ApplyMannequinPose()){
+    if(!Dressed() && Walker.blend==1. && ApplyMannequinPose()){
         WalkerPose.Weight=1.;
         return;
     }
     // The saddle solver still controls the transition and the legacy fallback.
     Parts[Rider]->SetVisibility(true);
     auto Render=[this](){
-        if(LoadedRider)PoseRider();
+        if(LoadedRider){PoseRider();if(Dressed())UpdateGear();}
         else if(Geometry.authoredRider)UpdateGear();
     };
     // Read one finalized component-space pose. Removing the reference orientation
@@ -172,7 +173,8 @@ void ARearlinePawn::SetupGear()
 void ARearlinePawn::UpdateGear()
 {
     for(int32 I=0;I<Gear.Num();++I)
-        Gear[I]->SetVisibility(!View.inspect && (I!=1 || View.mode!=1 || Walker.active() || Simulation.s.crashed));
+        Gear[I]->SetVisibility(!LoadedRider && !View.inspect && (I!=1 || View.mode!=1 || Walker.active() || Simulation.s.crashed));
+    FitGear();
     if(View.inspect)return;
     const auto& B=Geometry.bones;
     auto Segment=[&](int32 Index,rl::Vec Start,rl::Vec End,double Length){
@@ -208,4 +210,5 @@ void ARearlinePawn::UpdateGear()
         Segment(K+4,B.knee[J],B.ankle[J],.408);
         Attach(K+5,B.ankle[J],B.shoe[J]);
     }
+    Drape(GetWorld()->GetDeltaSeconds());
 }

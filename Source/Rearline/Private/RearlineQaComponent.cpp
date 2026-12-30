@@ -1,6 +1,7 @@
 #include "RearlineQaComponent.h"
 #if !UE_BUILD_SHIPPING
 #include "RearlinePawn.h"
+#include "RearlinePaint.h"
 #include "RearlineWorkshopComponent.h"
 #include "RearlineAudioComponent.h"
 #include "RearlineVfxComponent.h"
@@ -103,8 +104,53 @@ TOptional<bool> URearlineQaComponent::BeforeMenu(APlayerController* PC, float De
     }
     auto& Shop=Bike.Workshop->State();
     if(Audit>=0){
+        // Baseline must use stock meshes even if a player saved a custom outfit.
+        // Tests 60-68 equip and validate the separate procedural render path.
+        if(!Audit)for(auto& Set:Bike.Outfit)for(int& Item:Set)Item=0;
         int Test=Audit/16,F=Audit++%16;
-        if(Test>=60){UKismetSystemLibrary::QuitGame(this,PC,EQuitPreference::Quit,false);return true;}
+        if(Test>=60&&Test<63){
+            int Id=Test-60;
+            if(!F){
+                Bike.RiderChoice=Id;Bike.LoadRider(Id);
+                auto& O=Bike.Outfit[Id];O[0]=1+Id;O[1]=Id==1?1:2;O[2]=Id==2?4:1;O[3]=Id==1?2:1;O[4]=Id?0:3;O[5]=Id+1;
+                Bike.Page=ARearlinePawn::Panel::Closet;Bike.Row=1;
+                TGuardValue<FString> Guard(GGameUserSettingsIni,FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir()/TEXT("ClosetTest.ini")));
+                FConfigFile Empty;GConfig->SetFile(GGameUserSettingsIni,&Empty);
+                Bike.StoreOptions(true);for(int& Item:O)Item=0;
+                GConfig->UnloadFile(GGameUserSettingsIni);GConfig->LoadFile(GGameUserSettingsIni,&Empty);Bike.StoreOptions(false);
+                if(O[0]!=1+Id||O[5]!=Id+1||O[2]!=(Id==2?4:1)||O[3]!=(Id==1?2:1))UE_LOG(LogTemp,Error,TEXT("OUTFIT_SAVE_FAILED"));Bike.GarageYaw=.25f;Bike.View.inspect=false;
+                Bike.RestartRide(!Bike.BikeId);
+            }
+            Bike.Pose(DeltaSeconds);
+            if(F==13){
+                UE_LOG(LogTemp,Display,TEXT("CLOSET_QA rider=%d meshes=%d"),Bike.LoadedRider,Bike.Clothing.Num());
+                FScreenshotRequest::RequestScreenshot(false);
+            }
+            return true;
+        }
+        if(Test>=63&&Test<69){
+            const int Id=(Test-63)%3;
+            if(!F){
+                Bike.Page=ARearlinePawn::Panel::Ride;Bike.RiderChoice=Id;Bike.LoadRider(Id);
+                Bike.BikeId=Id;Bike.View.inspect=false;Bike.View.mode=5;
+                Bike.RestartRide(Id==0);
+                if(Test>=66){
+                    Bike.Walker.toggle(Bike.Simulation);
+                    for(int I=0;I<105;I++)Bike.Walker.step(Bike.Simulation,1./60.,0,0,0,false,false);
+                }
+            }
+            if(Test>=66)Bike.Walker.step(Bike.Simulation,1./60.,1,0,0,false,false);
+            Bike.Pose(DeltaSeconds);
+            if(F==13){
+                if(!Bike.Parts[rl::Rider]->IsVisible()||!Bike.Jersey.IsValid()||!Bike.Jersey->IsVisible()||
+                   Bike.PatternNow.Num()<10000||Bike.PatternNow.Num()!=Bike.PatternRest.Num())
+                    UE_LOG(LogTemp,Error,TEXT("GARMENT_LOAD_FAILED rider=%d walking=%d"),Id,Test>=66);
+                UE_LOG(LogTemp,Display,TEXT("WEAR_TEST id=%d walk=%d sections=%d"),Id,Test>=66,Bike.Parts[rl::Rider]->GetNumSections());
+                FScreenshotRequest::RequestScreenshot(false);
+            }
+            return true;
+        }
+        if(Test>=69){UKismetSystemLibrary::QuitGame(this,PC,EQuitPreference::Quit,false);return true;}
         int K=Test<48?Test%16:16+(Test-48)%4;
         if(!F){
             Bike.BikeId=Test<48?Test/16:(Test-48)/4;Shop.Current[Bike.BikeId]=FFinishSpec{};
@@ -182,7 +228,39 @@ TOptional<bool> URearlineQaComponent::BeforeMenu(APlayerController* PC, float De
                 if(Bike.BikeId==1)while(Bike.Simulation.s.elapsed<3 && Bike.Simulation.s.flex<.73)Bike.Simulation.advance(rl::Ride::dt,U);
             }
             if(K==14){
-                Shop.Select(Bike.BikeId==0?2:Bike.BikeId==1?0:7,Bike.BikeId);Shop.Library=Bike.BikeId==2;Shop.Focus(Bike.BikeId,0);
+                const int Model=Bike.BikeId;
+                auto& Finish=Shop.Current[Model];
+                Shop.Select(Model==0?2:Model==1?0:7,Model);
+                Shop.Library=false;Shop.Tool=Model;Shop.Wide=true;Bike.GarageYaw=1.21f;Shop.Elevation=.19f;
+                const FString Legacy=Finish.Encode();
+                FFinishSpec Old;Old.Decode(Legacy);
+                bool Valid=Legacy.Len()==105&&Legacy==Old.Encode();
+                Bike.Workshop->PreviewPaint(85);
+                Valid&=Finish.Encode()==Legacy;
+                Bike.Workshop->PreviewPaint(-1);
+                Bike.Workshop->PreviewPaint(-1,4);
+                Valid&=Finish.Encode()==Legacy;
+                Bike.Workshop->PreviewPaint(-1);
+                Finish=FFinishSpec{};Finish.Rail=false;Finish.Kit=Model==0?11:Model==1?1:2;
+                const FTransform Chassis=Bike.Parts[rl::Chassis]->GetComponentTransform();
+                bool Placed=false;
+                for(int Z=Model==1?94:74;Z>30&&!Placed;Z-=6)for(int X=14;X<112&&!Placed;X+=11){
+                    Placed=Bike.Workshop->AimVinyl(Chassis.TransformPosition(FVector(X,250,Z)),
+                        Chassis.TransformVectorNoScale(FVector(0,-1,0)),Chassis.TransformVectorNoScale(FVector(1,0,0)));
+                }
+                Valid&=Placed;
+                if(Placed){
+                    for(int Art=0;Art<PrintCount;Art++){
+                        Shop.Brush.Art=Art;Shop.Brush.Width=32;Shop.Brush.Angle=Art*3;
+                        Bike.Workshop->DrawBrush(true);Valid&=Shop.Aiming;
+                    }
+                    Shop.Brush.Art=14;Shop.Brush.Angle=0;Shop.Brush.Width=Model?15:23;
+                    if(Model==1)Bike.Workshop->AimVinyl(Chassis.TransformPosition(FVector(78,250,94)),Chassis.TransformVectorNoScale(FVector(0,-1,0)),Chassis.TransformVectorNoScale(FVector(1,0,0)));
+                    Finish.Layers.Add(Shop.Brush);Shop.Selected=0;
+                }
+                UE_LOG(LogTemp,Display,TEXT("VINYL_QA bike=%d verified=%d placed=%d"),Model,Valid,Placed);
+                Bike.Workshop->PaintFinish();Bike.Workshop->PrintLayers();
+                Shop.Focus(Bike.BikeId,0);
                 TGuardValue<FString> Guard(GGameUserSettingsIni,FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir()/TEXT("WorkshopTest.ini")));
                 FConfigFile Empty;
                 GConfig->SetFile(GGameUserSettingsIni,&Empty);
@@ -396,6 +474,11 @@ void URearlineQaComponent::ApplyCamera(FMinimalViewInfo& OutResult) const
         OutResult.Location=ToEngine(Root.at({-1.42,Side*3.1,1.67}))*100.;
         OutResult.Rotation=(ToEngine(Root.at({.43,-.14,.91}))*100.-OutResult.Location).Rotation();
         OutResult.FOV=56.f;
+    }
+    if(Audit>63*16&&Audit<=69*16){
+        const auto Aim=ToEngine(Bike.Geometry.frame[rl::Rider].at(Bike.Geometry.bones.hip))*100.+FVector(0,0,9);
+        OutResult.Location=Aim+FVector(181,Bike.Walker.active()?-285:285,38);
+        OutResult.Rotation=(Aim-OutResult.Location).Rotation();OutResult.FOV=59;
     }
     if(StudioFrame>=0)
     {

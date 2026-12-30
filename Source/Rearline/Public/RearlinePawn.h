@@ -77,7 +77,7 @@ private:
     void TickPlayer(APlayerController* PC, float DeltaSeconds);
     void ToggleWalk();
     bool bR3Walk=false;
-    enum class Panel { Ride, Home, Garage, Display, Control, Audio, Quit, Keys, Extra, Video, Paint };
+    enum class Panel { Ride, Home, Garage, Display, Control, Audio, Quit, Keys, Extra, Video, Paint, Closet };
     Panel Page=Panel::Ride;
     int32 Row=0, BikeId=0, BeforeBike=0;
     rl::Ride BeforeRide;
@@ -112,11 +112,27 @@ private:
     TArray<TObjectPtr<UStaticMeshComponent>> Gear;
 
     int32 RiderChoice=0,LoadedRider=0,SkinCount=0,IndexCount=0;
-    TArray<uint8> SkinData;
+    TArray<uint8> SkinData,Tailoring;
+    int FabricKey=-1;
     bool LoadRider(int32 Choice);
     void PoseRider();
     void SetupGear();
     void UpdateGear();
+    int Outfit[3][6]{};
+    bool Dressed()const{for(int V:Outfit[LoadedRider])if(V)return true;return false;}
+    void Dress();
+    void FitGear();
+    TArray<TWeakObjectPtr<UProceduralMeshComponent>> Clothing;
+    FString Worn;
+    float FitZoom=1;
+    int TryOn=-1;
+    double StudioClock=0;
+    TWeakObjectPtr<UProceduralMeshComponent> Jersey;
+    TArray<FVector> PatternRest,PatternNow,PatternNormals,PatternDeformed;
+    TArray<float> SleeveWeight;
+    TArray<uint8> DyeLight;
+    FVector Hem=FVector::ZeroVector,HemVelocity=FVector::ZeroVector;
+    void Drape(float Dt);
     void ApplyWalkerAnimation();
     void SelectWalkerBody();
     bool ApplyMannequinPose();

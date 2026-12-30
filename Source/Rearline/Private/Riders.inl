@@ -1,9 +1,7 @@
 #include "RideContacts.h"
 #include "RiderPoint.h"
-bool ARearlinePawn::LoadRider(int32 Choice){
-    if(Choice==LoadedRider){Simulation.avatar=Choice;return true;}
-    if(Choice){
-        TArray<uint8> Bytes;
+namespace {
+bool ReadSuit(int Choice,TArray<uint8>& Bytes,TArray<UMaterialInterface*>* Slots){
         const FString File=FPaths::ProjectContentDir()/(Choice==1?TEXT("Riders/CJ.rig"):TEXT("Riders/Street.rig"));
         if(!FFileHelper::LoadFileToArray(Bytes,*File)||Bytes.Num()<16||FMemory::Memcmp(Bytes.GetData(),"RUV2",4))return false;
         const uint32* Counts=reinterpret_cast<const uint32*>(Bytes.GetData())+1;
@@ -14,22 +12,34 @@ bool ARearlinePawn::LoadRider(int32 Choice){
             if(Points[I].Bone[0]>=12||Points[I].Bone[1]>=12)return false;
         const auto* Indices=reinterpret_cast<const uint32*>(Points+Counts[0]);
         uint32 Start=0,First=0;
-        TArray<UMaterialInterface*> Materials;
+
         for(uint32 I=0;I<Counts[2];++I){
             const auto* Range=Counts+3+I*3;
             if(!Range[1]||!Range[2]||Range[1]>Counts[0]-Start||Range[2]>Counts[1]-First||Range[2]%3)return false;
             if(Choice==1 && Range[0]==3)
                 for(uint32 J=0;J<Range[1];++J)Points[Start+J].BindCollar();
             for(uint32 J=0;J<Range[2];++J)if(Indices[First+J]>=Range[1])return false;
+            if(Slots){
             FString Path=FString::Printf(TEXT("/Game/Rearline/RiderMaps/M_R%d_%u"),Choice,Range[0]);
             auto* Mat=LoadObject<UMaterialInterface>(nullptr,*Path);
             if(!Mat)return false;
-            Materials.Add(Mat);
+            Slots->Add(Mat);
+            }
             Start+=Range[1];First+=Range[2];
         }
         if(Start!=Counts[0]||First!=Counts[1])return false;
+        return true;
+}
+}
+bool ARearlinePawn::LoadRider(int32 Choice){
+    if(Choice==LoadedRider){Simulation.avatar=Choice;return true;}
+    if(Choice){
+        TArray<UMaterialInterface*> Materials;
+        TArray<uint8> Bytes;
+        if(!ReadSuit(Choice,Bytes,&Materials))return false;
+        const uint32* Counts=reinterpret_cast<const uint32*>(Bytes.GetData())+1;
         for(int32 I=0;I<Materials.Num();++I)Parts[rl::Rider]->SetMaterial(I,Materials[I]);
-        SkinCount=Start;IndexCount=Counts[2];SkinData=MoveTemp(Bytes);
+        SkinCount=Counts[0];IndexCount=Counts[2];SkinData=MoveTemp(Bytes);
     }else SkinData.Reset();
     Parts[rl::Rider]->ClearAllMeshSections();
     LoadedRider=Choice;
@@ -88,17 +98,45 @@ void ARearlinePawn::PoseRider(){
         for(int I:{K+2,K+3}){Bones[I].x=-Bones[I].x;Bones[I].y=-Bones[I].y;}
         Bones[K+4]=Basis{}.child(B.ankle[J],B.shoe[J]);
     }
-    const auto* Range=reinterpret_cast<const uint32*>(SkinData.GetData()+16);
-    const auto* Data=reinterpret_cast<const FBoundPoint*>(Range+3*IndexCount);
-    const auto* Index=reinterpret_cast<const uint32*>(Data+SkinCount);
-    const bool HideHead=View.mode==1&&!Walker.active()&&!Simulation.s.crashed;
+    const auto& Wear=Outfit[LoadedRider];
     auto* Component=Parts[Rider].Get();
+    const int CurrentKey=Wear[2]*16+Wear[3];
+    if(FabricKey!=CurrentKey){
+        Component->ClearAllMeshSections();FabricKey=CurrentKey;
+        if(CurrentKey&&!Tailoring.Num()&&!ReadSuit(1,Tailoring,nullptr)){
+            Tailoring.Reset();UE_LOG(LogTemp,Error,TEXT("Cannot read wardrobe geometry"));
+        }
+    }
+    if(CurrentKey&&!DyeLight.Num())FFileHelper::LoadFileToArray(DyeLight,*(FPaths::ProjectContentDir()/TEXT("Riders/Dye.cut")));
+    int DetailOffset=0;
+    for(int Pass=0;Pass<=1;Pass++){
+    if(Pass?(!CurrentKey||!Tailoring.Num()):!LoadedRider)continue;
+    const auto* Header=reinterpret_cast<const uint32*>((Pass?Tailoring:SkinData).GetData());
+    const int SectionCount=Header[3];
+    const auto* Range=Header+4;
+    const auto* Data=reinterpret_cast<const FBoundPoint*>(Range+3*SectionCount);
+    const auto* Index=reinterpret_cast<const uint32*>(Data+Header[1]);
+    const bool HideHead=View.mode==1&&!Walker.active()&&!Simulation.s.crashed;
     TArray<FProcMeshTangent> Tangents;
-    for(int32 Slot=0;Slot<IndexCount;++Slot,Range+=3){
+    for(int32 SourceSlot=0;SourceSlot<SectionCount;++SourceSlot,Range+=3){
         const int32 Count=Range[1];
+        const bool Boots=Range[0]==0;
+        const int Option=Boots?Wear[3]:Range[0]==4?Wear[2]:0;
+        const int DetailBase=DetailOffset;
+        if(Pass&&(Boots||Range[0]==4))DetailOffset+=Count;
+        if((Pass&&!Option)||(!Pass&&LoadedRider==1&&Option)){
+            Data+=Count;Index+=Range[2];continue;
+        }
+        const int Slot=Pass?(LoadedRider?IndexCount:0)+(Boots?0:1):SourceSlot;
         const bool Create=!Component->GetProcMeshSection(Slot);
         TArray<FVector2D> UV;
         TArray<int32> Faces;
+        const bool Authored=Pass&&Option==1;
+        if(Create&&Pass){
+            UMaterialInterface* Mat=Authored?LoadObject<UMaterialInterface>(nullptr,Boots?TEXT("/Game/Rearline/RiderMaps/M_R1_0.M_R1_0"):TEXT("/Game/Rearline/RiderMaps/M_R1_4.M_R1_4")):Surface.Get();
+            Component->SetMaterial(Slot,Mat);
+        }
+        TArray<FColor> Dyes;
         if(Create){UV.Reserve(Count);Faces.Append(reinterpret_cast<const int32*>(Index),Range[2]);}
         UpdatePositions.Reset(Count);UpdateNormals.Reset(Count);Tangents.Reset(Count);
         for(int32 I=0;I<Count;++I){
@@ -108,7 +146,26 @@ void ARearlinePawn::PoseRider(){
                 if(W<=0)continue;
                 const int Id=V.Bone[J];
                 const auto& F=Bones[Id];const float* R=V.Record[J];
-                const Vec Local{R[0],R[1],R[2]};
+                Vec Local{R[0],R[1],R[2]};
+                // Mask the base clothing in bind space. Preserve skin at the
+                // collar, wrists and boot openings across mixed bone weights.
+
+                const int LimbId=Id>=7?Id-5:Id;
+                double Inner=1;
+                if(!Pass&&Id==0&&Wear[0])Inner=.44+.56*smooth((Local.z-(Wear[0]==3?.87:1.04))/.19);
+                if(Id==1&&Wear[4]){Inner=.35;Local.z*=.5;}
+                if(LimbId==2&&Wear[0]&&Wear[0]!=3)Inner=Wear[0]==2?.61+.39*smooth((Local.z-.37)/.19):.52;
+                if(LimbId==3&&(Wear[0]==1||Wear[0]==4))Inner=.5+.5*smooth((Local.z-.78)/.21);
+                if(!Pass&&(LimbId==4||LimbId==5)&&Wear[2])Inner=.49;
+                if(!Pass&&LimbId==6&&Wear[3]){Inner=.35;Local.z*=.45;}
+                if(!Pass&&LimbId==5&&Wear[3])Inner*=1.-.6*smooth((Local.z-.81)/.18);
+                if(Pass&&!Boots&&Wear[0]){
+                    // Tuck the waistband under the top and blend out towards the knees.
+                    if(!Id)Inner=.70;
+                    if(LimbId==4)Inner=.76+.24*smooth(Local.z/.34);
+                }
+                if(Pass&&!Boots&&LimbId>=4&&LimbId<=5&&Option>=4&&Option<=6)Inner*=1.06;
+                Local.x*=Inner;Local.y*=Inner;
                 auto Normal=[&](const Basis& Frame){return Frame.x*R[3]+Frame.y*R[4]+Frame.z.unit()*R[5];};
                 Vec Point=F.at(Local),Direction=Normal(F);
                 // RUV2 packs the spine, fingers and toes into their parent segments.
@@ -127,22 +184,38 @@ void ARearlinePawn::PoseRider(){
                     Point=lerp(Point,Pivot+Turn*(Point-Pivot),T);
                     Direction=lerp(Direction,Turn*Direction,T);
                 }
-                if((Id==3||Id==8)&&R[2]>.75 && Alpha<1){
+                if((Id==3||Id==8)&&R[2]>.75 && Alpha<1 && Walker.blend<1){
                     // Rigid bend about the palm rather than collapsing fingertips onto a ring.
                     const int JHand=Id==8;
-                    const double hold=(1.-Simulation.s.posture.released[JHand])*(1.-Alpha)*
+                    const double hold=(1.-Simulation.s.posture.released[JHand])*(1.-Walker.blend)*
                                 (1.-smooth(Simulation.s.fall.age/.24));
-                    const Vec digit=F.z.unit();
-                    const Vec bar=B.gripRotation[JHand]*Y;
-                    const double beyond=dot(Point-B.wrist[JHand],digit);
-                    const double bend=smooth(beyond/anatomy(LoadedRider).palm)*hold;
-                    const Rot curl=Rot::axis(bar,1.35*bend);
-                    Point=B.wrist[JHand]+curl*(Point-B.wrist[JHand]);
-                    // B.wrist denotes the grip axis. Seat the palm on the
-                    // rubber surface, blending from the last quarter of the forearm.
-                    constexpr double GripRadius=.0185;
-                    Point+=B.gripRotation[JHand]*Z*(GripRadius*hold*smooth((R[2]-.75)/.25));
-                    Direction=curl*Direction;
+                    // Principal axes measured in the two forearm bind spaces.
+                    // Reflect the basis across the rider, then wrap arc length
+                    // around the grip. A released hand retains its free pose.
+                    const double SideSign=JHand?1.:-1.;
+                    const Vec Long=LoadedRider==1?Vec{.201,-.196*SideSign,.960}.unit():
+                                                      Vec{.306,.436*SideSign,.846}.unit();
+                    const Vec Out=LoadedRider==1?Vec{-.086,.973*SideSign,.216}:
+                                                     Vec{-.582,.789*SideSign,.196};
+                    const Vec Wide=cross(Out,Long).unit();
+                    const Vec Back=cross(Long,Wide);
+                    const auto& Body=anatomy(LoadedRider);
+                    Vec Hand{R[0],R[1],(R[2]-1)*Body.fore};
+                    const double Run=dot(Hand,Long)-Body.palm;
+                    const double Width=dot(Hand,Wide);
+                    const double Thickness=dot(Hand,Back);
+                    constexpr double Radius=.029;
+                    const double Arc=clamp(Run/Radius,0.,4.35);
+                    const Rot Grip=B.gripRotation[JHand];
+                    const Vec Radial=Grip*Vec{std::sin(Arc),0,std::cos(Arc)};
+                    const Vec Axis=Grip*Y;
+                    const Vec Tangent=cross(Axis,Radial);
+                    const Vec Target=B.wrist[JHand]+Axis*Width+Tangent*std::min(Run,0.)+
+                        Radial*(Radius+.014*std::tanh(Thickness/.018));
+                    const double Influence=hold*smooth((R[2]-.68)/.41);
+                    Point=lerp(Point,Target,Influence);
+                    const Vec LocalN{R[3],R[4],R[5]};
+                    Direction=lerp(Direction,Tangent*dot(LocalN,Long)+Axis*dot(LocalN,Wide)+Radial*dot(LocalN,Back),Influence);
                 }
                 P+=Point*W;
                 N+=Direction*W;
@@ -153,10 +226,21 @@ void ARearlinePawn::PoseRider(){
             Vec T=F.x*V.Tangent[0]+F.y*V.Tangent[1]+F.z.unit()*V.Tangent[2];
             Tangents.Emplace(ToEngine((T-N*dot(N,T)).unit()),V.Tangent[3]<0);
             UpdatePositions.Add(ToEngine(P)*100.);UpdateNormals.Add(ToEngine(N));
-            if(Create)UV.Emplace(V.UV[0],V.UV[1]);
+            if(Create&&Pass&&!Authored){
+                constexpr uint32 Dye[]={0,0x263953,0x171820,0x47658a,0x54583b,0x2d303a,0x90705f,0xabc0cf,0x432647};
+                constexpr uint32 Shoe[]={0,0x171820,0xe7e6df,0x244698,0x991e3d,0x7331aa,0x125447,0xf56a27,0x78846c,0xdc3281,0x555860,0xc0e63e,0x85c5ed};
+                uint32 RGB=Boots?Shoe[Option]:Dye[Option];
+                const auto* R=V.Record[0];
+                if(Boots&&V.Bone[0]>=6&&R[2]<-.062)RGB=Option%2?0xe8e8df:0x15161a;
+                const float Luma=DyeLight.IsValidIndex(DetailBase+I)?DyeLight[DetailBase+I]/(Boots?108.f:55.f):1.f;
+                const float Light=FMath::Clamp(Boots?Luma*Luma:.28f+.62f*Luma,.20f,2.f);
+                auto C=FLinearColor::FromSRGBColor(FColor(RGB>>16,(RGB>>8)&255,RGB&255))*Light;
+                C.A=1;Dyes.Add(C.ToFColor(false));UV.Emplace(Boots?.52:.88,0);
+            }else if(Create)UV.Emplace(V.UV[0],V.UV[1]);
         }
-        if(Create)Component->CreateMeshSection(Slot,UpdatePositions,Faces,UpdateNormals,UV,{},Tangents,false);
+        if(Create)Component->CreateMeshSection(Slot,UpdatePositions,Faces,UpdateNormals,UV,Dyes,Tangents,false);
         else Component->UpdateMeshSection(Slot,UpdatePositions,UpdateNormals,{},{},Tangents);
         Data+=Count;Index+=Range[2];
+    }
     }
 }

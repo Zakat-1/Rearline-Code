@@ -3,6 +3,8 @@
 #include "RearlineWorkshopComponent.h"
 #include "RearlinePaint.h"
 #include "CanvasItem.h"
+#include "Fonts/CompositeFont.h"
+#include "Camera/PlayerCameraManager.h"
 #include "Engine/Engine.h"
 #include "Engine/Font.h"
 #include "Styling/CoreStyle.h"
@@ -18,6 +20,17 @@
 #include "ProceduralMeshComponent.h"
 #include "Kismet/KismetSystemLibrary.h"
 
+namespace {
+constexpr int ItemsPerSlot[]={3,5,12,9,13,5,6};
+const TCHAR* ClosetItems[7][13]={
+{TEXT("Rearline"),TEXT("CJ"),TEXT("Street")},
+{TEXT("Оригинал"),TEXT("Худи / Heavy"),TEXT("Футболка / Box"),TEXT("Майка / Track"),TEXT("Худи / Stripe")},
+{TEXT("Уголь"),TEXT("Молоко"),TEXT("Индиго"),TEXT("Бордо"),TEXT("Ирис"),TEXT("Хвоя"),TEXT("Апельсин"),TEXT("Олива"),TEXT("Фуксия"),TEXT("Графит"),TEXT("Лайм"),TEXT("Лёд")},
+{TEXT("Оригинал"),TEXT("Джинсы / Raw"),TEXT("Джинсы / Black"),TEXT("Джинсы / Wash"),TEXT("Relax / Olive"),TEXT("Relax / Night"),TEXT("Relax / Sand"),TEXT("Denim / Ice"),TEXT("Denim / Plum")},
+{TEXT("Оригинал"),TEXT("Low / Black"),TEXT("Low / White"),TEXT("Low / Indigo"),TEXT("Low / Wine"),TEXT("Low / Iris"),TEXT("Low / Pine"),TEXT("Street / Orange"),TEXT("Street / Olive"),TEXT("Street / Pink"),TEXT("Street / Grey"),TEXT("Street / Lime"),TEXT("Street / Ice")},
+{TEXT("Оригинал"),TEXT("Маска / Smoke"),TEXT("Каска / Black"),TEXT("Каска / Cobalt"),TEXT("Каска / Flame")},
+{TEXT("Без принта"),TEXT("757 TEAM"),TEXT("FZM STUNT"),TEXT("WHEELIE BOYZ"),TEXT("REVIVAL"),TEXT("WOW BOYS")}};
+}
 const TCHAR* FinishNames[]={TEXT("Пластик"),TEXT("Рама"),TEXT("Диски"),TEXT("Ступицы"),TEXT("Руль"),TEXT("Бугель"),TEXT("Подножки"),TEXT("Сиденье"),TEXT("Крылья"),TEXT("Защита"),TEXT("Вилка"),TEXT("Выхлоп"),TEXT("Акцент")};
 // Player-facing settings and pause state. Simulation steps never consume menu input.
 namespace {
@@ -160,10 +173,14 @@ void ARearlinePawn::StoreOptions(bool Write){
         if(Write) GConfig->SetBool(Section,Key,Value,GGameUserSettingsIni);
         else GConfig->GetBool(Section,Key,Value,GGameUserSettingsIni);
     };
+    for(int A=0;A<3;A++)for(int J=0;J<6;J++){
+        float Value=Outfit[A][J];Number(*FString::Printf(TEXT("Outfit%d_%d"),A,J),Value,0,ItemsPerSlot[J+1]-1);
+        Outfit[A][J]=FMath::IsFinite(Value)?int(Value):0;
+    }
     float Avatar=RiderChoice;Number(TEXT("Rider"),Avatar,0,2);RiderChoice=int(Avatar);
     float Angle=View.mode;Number(TEXT("CameraMode"),Angle,0,5); View.mode=int(Angle);
     Number(TEXT("Fov"),FieldOfView,45,95);Number(TEXT("Horizon"),HorizonStability,0,1);
-    Number(TEXT("Response"),InputResponse,.4,2);Number(TEXT("Look"),Look,.2,2);
+    Number(TEXT("Response"),InputResponse,.4f,2);Number(TEXT("Look"),Look,.2f,2);
     Number(TEXT("Engine"),Motor,0,1);Number(TEXT("Road"),Wind,0,1);Number(TEXT("Impact"),Hits,0,1);
     Number(TEXT("Blur"),Blur,0,.5);
     Flag(TEXT("Hints"),Tips);Flag(TEXT("Compact"),Minimal);Flag(TEXT("Hidden"),bHideInstruments);
@@ -184,7 +201,7 @@ void ARearlinePawn::StoreOptions(bool Write){
 }
 TArray<FString> ARearlinePawn::Rows() const {
     switch(Page){
-    case Panel::Home:return {TEXT("Продолжить"),TEXT("Гараж"),TEXT("Начать заново"),TEXT("Графика"),TEXT("Управление и камера"),TEXT("Звук"),TEXT("Персонаж"),TEXT("Выйти из игры")};
+    case Panel::Home:return {TEXT("Продолжить"),TEXT("Гараж"),TEXT("Начать заново"),TEXT("Графика"),TEXT("Управление и камера"),TEXT("Звук"),TEXT("Гардероб"),TEXT("Выйти из игры")};
     case Panel::Garage:return {Models[0],Models[1],Models[2]};
     case Panel::Display:return {TEXT("Общее качество"),TEXT("Режим экрана"),TEXT("Разрешение"),TEXT("Лимит FPS"),TEXT("Вертикальная синхр."),TEXT("Текстуры"),TEXT("Тени"),TEXT("Освещение"),TEXT("Отражения"),TEXT("Детали графики")};
     case Panel::Control:return {TEXT("Помощь в езде"),TEXT("Отклик управления"),TEXT("Чувствительность мыши"),TEXT("Угол обзора"),TEXT("Стабилизация"),TEXT("Телеметрия"),TEXT("Подсказки"),TEXT("Камера"),TEXT("Клавиши"),TEXT("Точная настройка")};
@@ -381,7 +398,10 @@ void ARearlinePawn::Accept(){
         case 3:ShowPanel(Panel::Display);break;
         case 4:ShowPanel(Panel::Control);break;
         case 5:ShowPanel(Panel::Audio);break;
-        case 6:Adjust(1);break;
+        case 6:
+            Parked=Walker;BeforeRide=Simulation;BeforeView=View;
+            Page=Panel::Closet;Row=0;TryOn=-1;FitZoom=1;GarageYaw=.32f;View.inspect=false;
+            RestartRide(!BikeId);Audio->PauseAudio(true);break;
         case 7:ShowPanel(Panel::Quit);break;
         }
     }else if(Page==Panel::Garage){
@@ -412,8 +432,60 @@ bool ARearlinePawn::MenuInput(APlayerController* PC,float Dt){
         }
         return true;
     }
+    if(Page==Panel::Closet){
+        int Width=0,Height=0;PC->GetViewportSize(Width,Height);
+        float Scale=MenuScale(Width,Height),X=0,Y=0;
+        PC->GetMousePosition(X,Y);X/=Scale;Y/=Scale;
+        bool Click=Edge(EKeys::LeftMouseButton);
+        if(Escape||Edge(EKeys::RightMouseButton)||Edge(EKeys::Gamepad_FaceButton_Right)||Edge(EKeys::Enter)||(Click&&X>=28&&X<380&&Y>=650&&Y<700)){
+            Page=Panel::Home;Row=6;View=BeforeView;
+            RestartRide(!BikeId);Simulation=BeforeRide;Walker=Parked;View=BeforeView;Pose(0);
+            Audio->PauseAudio(true);StoreOptions(true);return true;
+        }
+        FitZoom=FMath::Clamp(FitZoom+.08f*(Edge(EKeys::MouseScrollDown)-Edge(EKeys::MouseScrollUp)),.35f,1.15f);
+        GarageYaw+=Dt*1.6f*(PC->IsInputKeyDown(EKeys::D)-PC->IsInputKeyDown(EKeys::A)+PC->GetInputAnalogKeyState(EKeys::Gamepad_RightX));
+        if(Click)PointerX=X;
+        if(PC->IsInputKeyDown(EKeys::LeftMouseButton)&&X>415)GarageYaw+=.008f*(X-PointerX);
+        PointerX=X;
+        StudioClock+=Dt;
+        Row=Cycle(Row,int(Edge(EKeys::Down)||Edge(EKeys::Gamepad_DPad_Down))-int(Edge(EKeys::Up)||Edge(EKeys::Gamepad_DPad_Up)),7);
+        int Dir=int(Edge(EKeys::Right)||Edge(EKeys::Gamepad_DPad_Right))-int(Edge(EKeys::Left)||Edge(EKeys::Gamepad_DPad_Left));
+        if(Click&&X>=32&&X<32+7*114&&Y>=21&&Y<76)Row=int((X-32)/114);
+        if(Edge(EKeys::Tab))Row=Cycle(Row,1,7);
+        const int Count=ItemsPerSlot[Row];
+        int Hover=-1;
+        for(int I=0;I<Count;I++){
+            float L=32+199*(I%2),T=212+53*(I/2);
+            if(X>=L&&X<L+190&&Y>=T&&Y<T+46)Hover=I;
+        }
+        TryOn=Row?Hover:-1;
+        if(Click&&Hover>=0){
+            if(!Row){if(LoadRider(Hover))RiderChoice=Hover;}
+            else {
+                Outfit[RiderChoice][Row-1]=Hover;
+                if((Row==2||Row==6)&&!Outfit[RiderChoice][0])Outfit[RiderChoice][0]=2;
+            }
+        }
+        if(Dir&&Row==0){
+            int Next=Cycle(RiderChoice,Dir,3);
+            if(LoadRider(Next))RiderChoice=Next;
+        }else if(Dir){
+            auto& O=Outfit[RiderChoice];
+            O[Row-1]=Cycle(O[Row-1],Dir,ItemsPerSlot[Row]);
+            if((Row==2||Row==6)&&!O[0])O[0]=2;
+        }
+        if(Edge(EKeys::R)||(Click&&X>=28&&X<380&&Y>=596&&Y<635))for(int& V:Outfit[RiderChoice])V=0;
+        auto& OutfitNow=Outfit[RiderChoice];
+        int Saved[6];FMemory::Memcpy(Saved,OutfitNow,sizeof(Saved));
+        if(TryOn>=0){
+            OutfitNow[Row-1]=TryOn;
+            if((Row==2||Row==6)&&!OutfitNow[0])OutfitNow[0]=2;
+        }
+        Pose(Dt);
+        FMemory::Memcpy(OutfitNow,Saved,sizeof(Saved));return true;
+    }
     if(Page==Panel::Garage && (Edge(EKeys::F)||Edge(EKeys::Gamepad_FaceButton_Top))){
-        Page=Panel::Paint;Shop.Slot=0;Shop.Library=false;Shop.Drag=0;Shop.Select(0,BikeId);Row=5;RestartRide(!BikeId);Audio->PauseAudio(true);return true;
+        Page=Panel::Paint;GarageYaw=1.21f;Shop.Elevation=.19f;Shop.Slot=0;Shop.Tool=0;Shop.Sheet=0;Shop.Library=false;Shop.Drag=0;Shop.Select(0,BikeId);Shop.Wide=true;Row=5;RestartRide(!BikeId);Audio->PauseAudio(true);return true;
     }
     if(Page==Panel::Paint){
         if(Shop.Editing){
@@ -436,17 +508,19 @@ bool ARearlinePawn::MenuInput(APlayerController* PC,float Dt){
         auto Hit=[&](float X,float Y,float W,float H){return MX>=X&&MX<X+W&&MY>=Y&&MY<Y+H;};
         if(Escape||Edge(EKeys::RightMouseButton)||Edge(EKeys::Gamepad_FaceButton_Right)||(Click&&Hit(24,651,360,50))){Back();return true;}
         if(Edge(EKeys::Tab)||Edge(EKeys::Gamepad_FaceButton_Top)||(Click&&Hit(28,92,352,43))){
-            Shop.Library=Click?MX>=204:!Shop.Library;Row=5;Shop.Hover=-1;Shop.Drag=0;Shop.Zoom=1;return true;
+            Workshop->PreviewPaint(-1);Workshop->DrawBrush(false);
+            Shop.Tool=Click?FMath::Clamp(int((MX-28)/88),0,3):Cycle(Shop.Tool,1,4);
+            Shop.Library=Shop.Tool==3;Shop.Wide=true;Row=5;Shop.Hover=-1;Shop.Drag=0;Shop.Zoom=1;return true;
         }
         const int LR=int(Edge(EKeys::Right)||Edge(EKeys::Gamepad_DPad_Right))-int(Edge(EKeys::Left)||Edge(EKeys::Gamepad_DPad_Left));
         const int UD=int(Edge(EKeys::Down)||Edge(EKeys::Gamepad_DPad_Down))-int(Edge(EKeys::Up)||Edge(EKeys::Gamepad_DPad_Up));
         bool Confirm=Edge(EKeys::Enter)||Edge(EKeys::Gamepad_FaceButton_Bottom);
         if(Edge(EKeys::SpaceBar)||(Click&&Hit(ScreenW-222,31,190,43))){Shop.Wide=!Shop.Wide;Shop.Zoom=1;}
         int Wheel=int(Edge(EKeys::MouseScrollDown))-int(Edge(EKeys::MouseScrollUp));
-        if(MX>404)Shop.Zoom=FMath::Clamp(Shop.Zoom+Wheel*.09f,.65f,1.8f);
-        if(Click&&MX>404&&MY>90){Shop.Drag=3;PointerX=MX;}
-        if(!PC->IsInputKeyDown(EKeys::LeftMouseButton))Shop.Drag=0;
-        if(Shop.Drag==3){GarageYaw+=(MX-PointerX)*.009f;PointerX=MX;}
+        if(MX>404&&(Shop.Tool!=2||PC->IsInputKeyDown(EKeys::LeftShift)))Shop.Zoom=FMath::Clamp(Shop.Zoom+Wheel*.09f,.65f,1.8f);
+        if(((Click&&Shop.Tool!=2)||Edge(EKeys::MiddleMouseButton))&&MX>404&&MY>90){Shop.Drag=3;PointerX=MX;PointerY=MY;}
+        if(!PC->IsInputKeyDown(EKeys::LeftMouseButton)&&!PC->IsInputKeyDown(EKeys::MiddleMouseButton))Shop.Drag=0;
+        if(Shop.Drag==3){GarageYaw+=(MX-PointerX)*.009f;Shop.Elevation=FMath::Clamp(Shop.Elevation+(MY-PointerY)*.006f,.045f,1.48f);PointerX=MX;PointerY=MY;}
         GarageYaw+=Dt*1.65f*(PC->IsInputKeyDown(EKeys::D)-PC->IsInputKeyDown(EKeys::A)+PC->GetInputAnalogKeyState(EKeys::Gamepad_RightX));
         if(Shop.Library){
             int Count=Shop.Names[BikeId].Num();
@@ -457,9 +531,71 @@ bool ARearlinePawn::MenuInput(APlayerController* PC,float Dt){
             if(Confirm){if(Row==5)Row=Count?7:6;Accept();}
             return true;
         }
+        if(Shop.Tool==1){
+            int Kit=-1;
+            if((Click&&Hit(28,148,352,35))||(Wheel&&MX<404))Shop.Sheet=1-Shop.Sheet;
+            if(Hit(28,188,352,37))Kit=0;
+            for(int I=0;I<6;I++)if(Hit(28+180*(I%2),236+114*(I/2),172,104))Kit=1+I+6*Shop.Sheet;
+            if(UD||LR){Kit=Cycle(LookSpec.Kit,UD?UD:LR,13);Shop.Sheet=Kit>6;Confirm=true;}
+            if((Click||Confirm)&&Kit>=0){
+                LookSpec.Kit=Kit;
+                if(Kit)for(int G:{0,1,2,3,8,12})LookSpec.Paint[G]=FColor(0,0,0,0);
+                Shop.Select(Shop.Part,BikeId);Shop.Wide=true;
+                Workshop->PaintFinish();Workshop->PrintLayers();
+            }
+            Workshop->PreviewPaint(-1,Kit);return true;
+        }
+        if(Shop.Tool==2){
+            auto& VinylLayers=LookSpec.Layers;
+            auto& Brush=Shop.Brush;
+            int& Sel=Shop.Selected;
+            bool Change=false;
+            if(Click&&Hit(28,153,352,45)){
+                Sel=Cycle(Sel+1,MX<204?-1:1,VinylLayers.Num()+1)-1;
+                if(VinylLayers.IsValidIndex(Sel))Brush=VinylLayers[Sel];
+            }
+            if(Click&&Hit(28,211,352,57))Change=true;
+            if(Change||LR){Brush.Art=Cycle(Brush.Art,LR?LR:MX<204?-1:1,PrintCount);Change=true;}
+            for(int I=0;I<16;I++)if(Click&&Hit(28+44*(I%8),286+33*(I/8),42,31)){
+                Brush.Ink=StudioColor(I);Change=true;
+            }
+            const bool OnModel=MX>411&&MY>90&&MY<Height/Scale-72;
+            if(Click&&Hit(28,382,352,32))Shop.Drag=4;
+            if(Click&&Hit(28,447,352,32))Shop.Drag=5;
+            if(Shop.Drag==4){Brush.Width=4+121*FMath::Clamp((MX-28)/352,0.f,1.f);Change=true;}
+            if(Shop.Drag==5){Brush.Angle=360*FMath::Clamp((MX-28)/352,0.f,1.f)-180;Change=true;}
+            if(OnModel&&Wheel&&!PC->IsInputKeyDown(EKeys::LeftShift)){
+                Brush.Width=FMath::Clamp(Brush.Width-Wheel*2.f,4.f,125.f);Change=true;
+            }
+            if(Edge(EKeys::Delete)||(Click&&Hit(208,496,172,42))){
+                if(VinylLayers.IsValidIndex(Sel)){VinylLayers.RemoveAt(Sel);Sel=-1;Workshop->PrintLayers();}
+                else if(VinylLayers.Num()){VinylLayers.Pop();Workshop->PrintLayers();}
+            }
+            if(Click&&Hit(28,496,172,42))Sel=-1;
+            if(Change&&VinylLayers.IsValidIndex(Sel)){auto& Dest=VinylLayers[Sel];Dest.Angle=Brush.Angle;Dest.Art=Brush.Art;Dest.Width=Brush.Width;Dest.Ink=Brush.Ink;Brush=Dest;Workshop->PrintLayers();}
+            if(OnModel&&!Shop.Drag&&(Click||Sel<0)){
+                if(Shop.Aiming&&!Click&&!Change&&MX==PointerX&&MY==PointerY&&
+                    !PC->IsInputKeyDown(EKeys::A)&&!PC->IsInputKeyDown(EKeys::D))return true;
+                PointerX=MX;PointerY=MY;
+                FVector Eye,Direction;
+                if(PC->DeprojectMousePositionToWorld(Eye,Direction)){
+                    const auto Right=FRotationMatrix(PC->PlayerCameraManager->GetCameraRotation()).GetUnitAxis(EAxis::Y);
+                    if(Workshop->AimVinyl(Eye,Direction,Right)&&Click){
+                        if(VinylLayers.IsValidIndex(Sel))VinylLayers[Sel]=Brush;
+                        else if(VinylLayers.Num()<24)Sel=VinylLayers.Add(Brush);
+                        Workshop->PrintLayers();
+                    }
+                }
+            }else if(Shop.Aiming)Workshop->DrawBrush(false);
+            return true;
+        }
+        if(Click&&Hit(28,207,352,35)){
+            Shop.Palette=Cycle(Shop.Palette,MX<204?-1:1,5);
+            Workshop->PreviewPaint(-1);
+        }
         int Step=UD+(MX<404?Wheel:0)+int(Edge(EKeys::E)||Edge(EKeys::Gamepad_RightShoulder))-int(Edge(EKeys::Q)||Edge(EKeys::Gamepad_LeftShoulder));
         if(Click&&Hit(28,151,352,51))Step=MX<204?-1:1;
-        if(Step)Shop.Select(Shop.Part+Step,BikeId);
+        if(Step){Workshop->PreviewPaint(-1);Shop.Select(Shop.Part+Step,BikeId);}
         auto Rail=[&](){LookSpec.Rail=!LookSpec.Rail;RestartRide(!BikeId);Audio->PauseAudio(true);};
         if(Edge(EKeys::B)||(Click&&Hit(28,541,352,43)))Rail();
         if(Edge(EKeys::R)||(Click&&Hit(208,591,172,40))){
@@ -469,9 +605,10 @@ bool ARearlinePawn::MenuInput(APlayerController* PC,float Dt){
             LookSpec.Paint[Shop.Part]=FColor(0,0,0,0);Shop.Select(Shop.Part,BikeId);Workshop->PaintFinish();return true;
         }
         Shop.Hover=-1;
-        for(int I=0;I<32;++I)if(Hit(29+44*(I%8),246+38*(I/8),41,36))Shop.Hover=I;
+        for(int I=0;I<32;++I)if(Hit(29+44*(I%8),246+38*(I/8),41,36))Shop.Hover=I+32*Shop.Palette;
+        Workshop->PreviewPaint(Shop.Hover);
         int Pick=Click?Shop.Hover:-1;
-        if(LR)Pick=Cycle(FMath::Max(Shop.Swatch,0),LR,32);
+        if(LR){Pick=Cycle(FMath::Max(Shop.Swatch,0),LR,160);Shop.Palette=Pick/32;}
         if(Confirm&&Shop.Hover>=0)Pick=Shop.Hover;
         if(Click&&Hit(28,406,352,82))Shop.Drag=1;
         if(Click&&Hit(28,495,352,30))Shop.Drag=2;
@@ -479,7 +616,7 @@ bool ARearlinePawn::MenuInput(APlayerController* PC,float Dt){
             if(Shop.Part==5&&!LookSpec.Rail)Rail();
             auto& C=LookSpec.Paint[Shop.Part];
             if(Pick>=0){
-                C=Chips[Pick].Value();float Prior=Shop.Zoom;bool Overview=Shop.Wide;
+                C=StudioColor(Pick);float Prior=Shop.Zoom;bool Overview=Shop.Wide;
                 Shop.Select(Shop.Part,BikeId);Shop.Zoom=Prior;Shop.Wide=Overview;
             }else{
                 if(Shop.Drag==1){Shop.Sat=FMath::Clamp((MX-28)/351,0.f,1.f);Shop.Light=FMath::Clamp((488-MY)/82,0.f,1.f);}
@@ -508,7 +645,7 @@ bool ARearlinePawn::MenuInput(APlayerController* PC,float Dt){
             Row=Hover;
             if(Click){
                 if(Page==Panel::Garage && Row!=Previous)Preview();
-                if((Page==Panel::Home&&Row==6)||(Page!=Panel::Home&&Page!=Panel::Garage&&Page!=Panel::Quit))Adjust(X<429?-1:1);
+                if((Page!=Panel::Home&&Page!=Panel::Garage&&Page!=Panel::Quit))Adjust(X<429?-1:1);
                 else Accept();
                 return true;
             }
@@ -531,7 +668,7 @@ void ARearlineHUD::DrawHUD(){
     const auto& R=B->Simulation;
     const auto& S=R.s;
     const float K=MenuScale(Canvas->SizeX,Canvas->SizeY), W=Canvas->SizeX/K,H=Canvas->SizeY/K;
-    const FLinearColor Ink(.006,.011,.021),Snow(.97,.985,1),Mist(.6,.69,.79),Ice(.12,.84,1),Hot(1,.32,.13);
+    const FLinearColor Ink(.006f,.011f,.021f),Snow(.97f,.985f,1),Mist(.6f,.69f,.79f),Ice(.12f,.84f,1),Hot(1,.32f,.13f);
     auto Box=[&](float X,float Y,float Width,float Height,FLinearColor C){DrawRect(C,X*K,Y*K,Width*K,Height*K);};
     auto Line=[&](float X,float Y,float X2,float Y2,FLinearColor C,float Thickness=1.f){
         DrawLine(X*K,Y*K,X2*K,Y2*K,C,Thickness*K);
@@ -540,9 +677,28 @@ void ARearlineHUD::DrawHUD(){
         UFont* Face=GEngine->GetMediumFont();
         if(!Face)return;
         FSlateFontInfo Font(Face,FMath::Max(7,FMath::RoundToInt(Size*K*.75f)),FName(Strong?TEXT("Bold"):TEXT("Regular")));
+        if(B->Page!=P::Ride){
+            // Resolve locally installed typefaces. Retain the UE fallback on other systems.
+            static const auto Typefaces=[](){
+                TArray<TStrongObjectPtr<UFont>> Result;
+                const FString Root=FPlatformMisc::GetEnvironmentVariable(TEXT("WINDIR"))/TEXT("Fonts");
+                for(auto File:{TEXT("segoeui.ttf"),TEXT("segoeuib.ttf"),TEXT("arialbi.ttf")}){
+                    FString Path=Root/File;
+                    if(FPaths::FileExists(Path)){
+                        UFont* Typeface=NewObject<UFont>(GetTransientPackage());
+                        Typeface->FontCacheType=EFontCacheType::Runtime;
+                        Typeface->GetMutableInternalCompositeFont()=FCompositeFont(FName(TEXT("Studio")),Path,EFontHinting::Auto,EFontLoadingPolicy::LazyLoad);
+                        Result.Emplace(Typeface);
+                    }else Result.AddDefaulted();
+                }
+                return Result;
+            }();
+            auto* Family=Typefaces[Size>=26?2:Strong?1:0].Get();
+            if(Family)Font=FSlateFontInfo(Family,FMath::RoundToFloat(Size*K*.76f),FName(TEXT("Studio")));
+        }
         FInstrumentText Item(FVector2D(FMath::RoundToFloat(X*K),FMath::RoundToFloat(Y*K)),FText::FromString(Str),Font,C);
         if(Right)Item.Position.X-=Item.GetTextSize(1.f).X;
-        if(C.R>.05f)Item.EnableShadow(FLinearColor(0,0,0,.78f),FVector2D(1,1)*K);
+        if(C.R>.05f&&B->Page==P::Ride)Item.EnableShadow(FLinearColor(0,0,0,.78f),FVector2D(1,1)*K);
         Canvas->DrawItem(Item);
     };
     auto DrawTile=[&](UTexture2D* Texture,float X,float Y,float Width,float Height,FLinearColor Tint,bool Flip=false){
@@ -555,36 +711,134 @@ void ARearlineHUD::DrawHUD(){
         if(!FadeMask)FadeMask=MakeHudRamp(true,[](float T){
             return FColor(255,255,255,FMath::RoundToInt(255*T*T));
         });
-        DrawTile(FadeMask,0,Y,W,Depth,FLinearColor(.002,.005,.009,.74f),!Bottom);
+        DrawTile(FadeMask,0,Y,W,Depth,FLinearColor(.002f,.005f,.009f,.74f),!Bottom);
     };
     auto Brand=[&](float X,float Y){
-        for(int I=0;I<3;++I)Line(X+I*8,Y+16,X+8+I*8,Y,FLinearColor(.06,.42+.22*I,1),5);
+        for(int I=0;I<3;++I)Line(X+I*8,Y+16,X+8+I*8,Y,FLinearColor(.06f,.42f+.22f*I,1),5);
         Txt(X+35,Y-3,17,TEXT("REARLINE"),Snow,true);
     };
+    if(B->Page==P::Closet){
+        const FLinearColor Mint(1.f,.51f,.18f);
+        Fade(H-104,104,true);
+        for(int I=0;I<128;I++){
+            float X=FMath::RoundToFloat(5*I*K),Next=FMath::RoundToFloat(5*(I+1)*K);
+            DrawRect(FLinearColor(.002f,.004f,.009f,.98f*FMath::SmoothStep(0.f,235.f,640.f-5*I)),X,0,Next-X,H*K);
+        }
+        Fade(0,148,false);
+        const TCHAR* Category[]={TEXT("Райдер"),TEXT("Верх"),TEXT("Палитра"),TEXT("Джинсы"),TEXT("Обувь"),TEXT("Каски"),TEXT("Принты")};
+        const int Slot=B->Row,Count=ItemsPerSlot[Slot];
+        int Selected=Slot?B->Outfit[B->RiderChoice][Slot-1]:B->RiderChoice;
+        const int Visible=B->TryOn>=0?B->TryOn:Selected;
+        for(int I=0;I<7;I++){
+            const float X=32+I*114;
+            Txt(X,34,18,Category[I],Slot==I?Snow:Mist,true);
+            Box(X,68,114,1,FLinearColor(.35f,.38f,.43f,.6f));
+            if(Slot==I)Box(X,66,88,3,Mint);
+        }
+        Txt(W-32,32,17,TEXT("REARLINE     /     FITTING ROOM"),Snow,true,true);
+        Txt(32,111,14,FString::Printf(TEXT("КОЛЛЕКЦИЯ     /     %02d    —    %02d"),Visible+1,Count),Mint,true);
+        Txt(29,133,36,FString(ClosetItems[Slot][Visible]).ToUpper(),Snow,true);
+        const uint32 Cloth[]={0x191b22,0xe5e2d9,0x293d84,0x871f39,0x54329a,0x126b6b,0xf57827,0x87907a,0xea5098,0x434855,0xb7e827,0x93c4e7};
+        const uint32 Denim[]={0,0x263953,0x171820,0x47658a,0x54583b,0x2d303a,0x90705f,0xabc0cf,0x432647};
+        for(int I=0;I<Count;I++){
+            const float X=32+199*(I%2),Y=212+53*(I/2);
+            bool Hover=I==B->TryOn,Active=I==Selected;
+            Box(X,Y,190,46,Hover?Snow:Active?FLinearColor(.24f,.085f,.024f):FLinearColor(.022f,.027f,.037f,.9f));
+            if(Active)Box(X,Y,3,46,Mint);
+            if(Slot==2||((Slot==3||Slot==4)&&I)){
+                const auto C=FLinearColor::FromSRGBColor(StudioRGB(Slot==3?Denim[I]:Cloth[Slot==2?I:I-1]));
+                for(int J=0;J<19;J++)Line(X+12+J,Y+34,X+19+J,Y+12,C,2);
+            }else Txt(X+12,Y+14,13,FString::Printf(TEXT("%02d"),I+1),Hover?Ink:Active?Mint:Mist,true);
+            Txt(X+46,Y+13,15,ClosetItems[Slot][I],Hover?Ink:Snow,true);
+        }
+        if(B->TryOn>=0&&Visible!=Selected){
+            Txt(32,586,14,TEXT("ПРИМЕРКА    /    Нажми, чтобы надеть"),Mint,true);
+        }else Txt(32,602,16,TEXT("R     Исходный образ"),Mist,true);
+        Box(30,651,350,48,Mint);Txt(49,662,19,TEXT("Сохранить образ"),Ink,true);
+        Txt(360,665,15,TEXT("Esc"),Ink,true,true);
+        Txt(W-36,H-53,16,TEXT("Tab    Раздел       A / D    Поворот       Колесо    Приближение"),Snow,true,true);return;
+    }
     if(B->Page==P::Paint){
         const auto& Shop=B->Workshop->State();
         const auto& Style=Shop.Current[B->BikeId];
         const auto& Looks=Shop.Names[B->BikeId];
-        const FLinearColor PanelInk(.007,.012,.021,.976),Tile(.026,.039,.057),Muted(.40,.51,.63),Blue(.02,.71,.99);
-        Box(0,0,410,H,PanelInk);
-        Box(409,0,1,H,FLinearColor(.24,.56,.78,.45));
-        Box(28,29,4,43,Blue);
-        Txt(46,23,31,TEXT("Мастерская"),Snow,true);
-        Txt(47,61,13,B->Label(),Muted,true);
-        for(int I=0;I<2;++I){
-            float X=28+I*176;
-            bool Active=Shop.Library==bool(I);
-            Box(X,92,176,42,Active?Tile:PanelInk);
-            if(Active)Box(X,132,176,2,Blue);
-            Txt(X+38,103,16,I?TEXT("Пресеты"):TEXT("Покраска"),Active?Snow:Muted,true);
+        const FLinearColor PanelInk(.006f,.009f,.016f,.9f),Tile(.035f,.044f,.058f,.8f),Muted(.46f,.55f,.65f),Blue(1.f,.51f,.18f);
+        for(int I=0;I<128;I++){
+            float X=FMath::RoundToFloat(5*I*K),Next=FMath::RoundToFloat(5*(I+1)*K);
+            DrawRect(FLinearColor(.002f,.004f,.009f,.98f*FMath::SmoothStep(0.f,235.f,640.f-5*I)),X,0,Next-X,H*K);
+        }
+        Fade(0,115,false);
+        Txt(28,17,13,TEXT("R E A R L I N E     /     C U S T O M S"),Blue,true);
+        Txt(26,35,32,B->Label().ToUpper(),Snow,true);
+        const TCHAR* Tabs[]={TEXT("Цвет"),TEXT("Графика"),TEXT("Винил"),TEXT("Пресеты")};
+        Box(28,132,352,1,Tile);
+        for(int I=0;I<4;++I){
+            float X=28+I*88;
+            bool Active=Shop.Tool==I;
+            if(Active)Box(X,130,80,3,Blue);
+            Txt(X+3,97,16,Tabs[I],Active?Snow:Muted,true);
         }
         Fade(H-103,103,true);
-        if(Shop.Library){
+        if(Shop.Tool==1){
+            const auto& Kits=Collections[B->BikeId];
+            Txt(28,155,15,Shop.Sheet?TEXT("‹    STREET SERIES      02 / 02    ›"):TEXT("‹    RACE SERIES         01 / 02    ›"),Blue,true);
+            Box(28,188,352,37,Shop.KitHover==0?Snow:Tile);
+            Txt(42,196,16,TEXT("Снять графику"),Shop.KitHover==0?Ink:Snow,true);
+            for(int N=0;N<6;N++){
+                int I=1+N+6*Shop.Sheet;
+                float X=28+180*(N%2),Y=236+114*(N/2);
+                bool Active=Style.Kit==I;
+                const auto& Kit=Kits[I];
+                auto RGB=[](uint32 V){return FLinearColor::FromSRGBColor(StudioRGB(V));};
+                if(Active||Shop.KitHover==I)Box(X-2,Y-2,176,108,Active?Blue:Snow);
+                Box(X,Y,172,104,Tile);Box(X,Y,172,66,RGB(Kit.Body));
+                for(int J=0;J<40;J++)Line(X+9+J,Y+65,X+81+J,Y+1,RGB(Kit.Trim),2);
+                for(int J=0;J<3;J++)for(int L=0;L<9;L++)Line(X+55+J*16+L,Y+65,X+127+J*16+L,Y+1,RGB(J?Kit.Stripe:Kit.Accent),2);
+                Box(X,Y,37,24,PanelInk);Txt(X+8,Y+3,14,FString::Printf(TEXT("%02d"),I),Snow,true);
+                Box(X,Y+66,172,38,PanelInk);Txt(X+10,Y+74,16,Kit.Name,Active?Blue:Snow,true);
+            }
+            Txt(28,597,15,TEXT("Наведи для примерки. Нажми для выбора."),Muted);
+            Txt(28,617,14,TEXT("Комплект меняет цвета кузова и дисков."),Muted);
+        }else if(Shop.Tool==2){
+            const auto& Brush=Shop.Brush;
+            bool Picked=Style.Layers.IsValidIndex(Shop.Selected);
+            auto Selector=[&](float Y,float Height,const FString& Title){
+                Box(28,Y,352,Height,Tile);
+                Txt(42,Y+Height/2-16,24,TEXT("‹"),Blue,true);
+                Txt(365,Y+Height/2-16,24,TEXT("›"),Blue,true,true);
+                Txt(73,Y+Height/2-11,17,Title,Snow,true);
+            };
+            Selector(153,45,Picked?FString::Printf(TEXT("Слой  %02d   /   %02d"),Shop.Selected+1,Style.Layers.Num()):FString::Printf(TEXT("Новая наклейка   •   %d / 24"),Style.Layers.Num()));
+            if(Brush.Art==1||Brush.Art==2){
+                Selector(211,57,TEXT(""));
+                Txt(62,219,13,Brush.Art==1?TEXT("ХОРОШИЕ ДЕВОЧКИ ПОПАДАЮТ В РАЙ,"):TEXT("НЕ ПРИЖИМАЙСЯ!"),Snow,true);
+                Txt(62,239,13,Brush.Art==1?TEXT("А ПЛОХИЕ В ЭТУ МАШИНУ"):TEXT("НЕ В ПОСТЕЛИ!"),Snow,true);
+            }else Selector(211,57,PrintsList[Brush.Art]);
+            for(int I=0;I<16;I++){
+                float X=30+44*(I%8),Y=288+33*(I/8);
+                if(Brush.Ink==StudioColor(I))Box(X-3,Y-3,43,32,Blue);
+                Box(X,Y,37,26,FLinearColor::FromSRGBColor(StudioColor(I)));
+            }
+            auto Slider=[&](float Y,const FString& Label,const FString& Value,float T){
+                Txt(28,Y-21,15,Label,Muted,true);
+                Txt(380,Y-21,16,Value,Snow,true,true);
+                Box(28,Y+13,352,4,Tile);Box(28,Y+13,352*T,4,Blue);Box(25+T*352,Y+6,7,18,Snow);
+            };
+            Slider(382,TEXT("Ширина"),FString::Printf(TEXT("%.0f см"),Brush.Width),(Brush.Width-4)/121);
+            Slider(447,TEXT("Поворот"),FString::Printf(TEXT("%+.0f°"),Brush.Angle),(Brush.Angle+180)/360);
+            Box(28,496,172,42,Tile);Box(208,496,172,42,Tile);
+            Txt(45,506,16,TEXT("+  Новый слой"),Blue,true);
+            Txt(224,506,15,Picked?TEXT("Удалить слой"):TEXT("Убрать последний"),Hot,true);
+            Txt(335,168,12,FString::Printf(TEXT("%d/%d"),Brush.Art+1,PrintCount),Blue,true,true);
+            Txt(28,557,15,Picked?TEXT("Клик по детали переместит наклейку"):TEXT("Выбери место на технике и нажми ЛКМ"),Snow,true);
+            Txt(28,583,15,TEXT("Колесо   Размер     Shift + колесо   Камера"),Muted);
+            Txt(28,608,15,TEXT("Зажми колесо для вращения камеры"),Muted);
+        }else if(Shop.Library){
             Txt(28,151,14,TEXT("МОИ РАСЦВЕТКИ"),Muted,true);
             Box(28,183,352,55,Tile);
             bool Any=Looks.IsValidIndex(Shop.Slot);
             if(Any){Txt(42,193,25,TEXT("‹"),Ice,true);Txt(364,193,25,TEXT("›"),Ice,true,true);}
-            Txt(73,199,18,Any?Looks[Shop.Slot].Mid(106):TEXT("Нет сохранений"),Snow,true);
+            Txt(73,199,18,Any?Looks[Shop.Slot].Mid(Looks[Shop.Slot].Find(TEXT("_"))+1):TEXT("Нет сохранений"),Snow,true);
             const TCHAR* Labels[]={TEXT("Сохранить как"),TEXT("Применить"),TEXT("Переименовать"),TEXT("Удалить пресет")};
             for(int I=0;I<(Any?4:1);++I){
                 float Y=258+I*57;
@@ -600,15 +854,22 @@ void ARearlineHUD::DrawHUD(){
             Txt(43,159,26,TEXT("‹"),Ice,true);Txt(365,159,26,TEXT("›"),Ice,true,true);
             Txt(77,163,19,FinishNames[Shop.Part],Snow,true);
             Txt(325,167,14,FString::Printf(TEXT("%02d / 13"),Shop.Part+1),Muted,true,true);
-            Txt(28,217,14,TEXT("ПАЛИТРА"),Muted,true);
-            Txt(378,215,16,Shop.Hover<0?Shop.ColorName():FString(Chips[Shop.Hover].Name),Ice,true,true);
-            for(int I=0;I<32;++I){
-                float X=31+44*(I%8),Y=249+38*(I/8);
+            const TCHAR* Palettes[]={TEXT("База"),TEXT("Закат"),TEXT("Лайм"),TEXT("Лёд"),TEXT("Неон")};
+            Txt(28,214,16,FString::Printf(TEXT("‹   %s   %d/5   ›"),Palettes[Shop.Palette],Shop.Palette+1),Snow,true);
+            Txt(378,215,16,Shop.Hover<0?Shop.ColorName():Shop.Hover<32?FString(Chips[Shop.Hover].Name):TEXT("Примерка"),Ice,true,true);
+            for(int J=0;J<32;++J){
+                int I=Shop.Palette*32+J;
+                float X=31+44*(J%8),Y=249+38*(J/8);
                 if(Shop.Swatch==I||Shop.Hover==I){
                     Box(X-3,Y-3,42,36,Shop.Swatch==I?Snow:Muted);
                     Box(X-1,Y-1,38,32,Ink);
                 }
-                Box(X,Y,36,30,FLinearColor::FromSRGBColor(Chips[I].Value()));
+                const auto Chip=FLinearColor::FromSRGBColor(StudioColor(I));
+                for(int L=0;L<30;L++){
+                    float T=L/30.f;
+                    auto Tint=Chip*(1.08f-.38f*T)+Snow*(.14f*FMath::Exp(-220.f*(T-.23f)*(T-.23f)));
+                    Tint.A=1;Box(X,Y+L,36,1.3f,Tint);
+                }
                 if(Shop.Swatch==I){
                     Line(X+10,Y+15,X+16,Y+21,Ink,5);Line(X+16,Y+21,X+27,Y+9,Ink,5);
                     Line(X+10,Y+15,X+16,Y+21,Snow,2);Line(X+16,Y+21,X+27,Y+9,Snow,2);
@@ -630,21 +891,25 @@ void ARearlineHUD::DrawHUD(){
             Box(28,591,172,40,Tile);Box(208,591,172,40,Tile);
             Txt(42,602,14,TEXT("Сбросить деталь"),Snow,true);Txt(224,602,14,TEXT("Заводской вид"),Snow,true);
         }
-        Box(28,651,352,47,Blue);
+        Box(28,651,352,47,Blue);for(int I=0;I<24;I++)Line(380+I,652,380,697,Blue,2);
         Txt(45,663,17,TEXT("Готово"),Ink,true);Txt(361,666,14,TEXT("Сохранить   •   Esc"),Ink,true,true);
         if(!Shop.Library){
             Box(W-222,31,190,43,PanelInk);
             Txt(W-204,43,16,Shop.Wide?TEXT("Приблизить деталь"):TEXT("Общий вид   /   Пробел"),Snow,true);
         }
-        Txt(444,H-56,16,TEXT("Мышь   Вращать       Колесо   Масштаб       Tab   Вкладки"),Snow,true);
+        Txt(450,H-54,16,Shop.Tool==2?TEXT("ЛКМ    Разместить      A / D    Обзор      Delete    Удалить"):TEXT("Мышь    Обзор      Колесо    Масштаб      Tab    Разделы"),Snow,true);
+        if(Shop.Preview>=0||Shop.KitHover>=0){
+            Box(445,31,149,36,PanelInk);Box(445,31,3,36,Blue);
+            Txt(460,40,14,TEXT("ПРЕДПРОСМОТР"),Blue,true);
+        }
         return;
     }
     if(B->Page!=P::Ride){
-        Box(0,0,W,H,FLinearColor(.004,.012,.025,B->Page==P::Garage?.095f:.28f));
+        Box(0,0,W,H,FLinearColor(.004f,.012f,.025f,B->Page==P::Garage?.095f:.28f));
         if(!MenuMask)MenuMask=MakeHudRamp(false,[](float T){
             return FColor(255,255,255,FMath::RoundToInt(255*(1.f-FMath::SmoothStep(340.f,800.f,T*800))));
         });
-        DrawTile(MenuMask,0,0,800,H,FLinearColor(.004,.009,.018,.96f));
+        DrawTile(MenuMask,0,0,800,H,FLinearColor(.004f,.009f,.018f,.96f));
         Fade(H-144,144,true);
         Brand(62,41);
         const TCHAR* Headings[]={TEXT(""),TEXT("Пауза"),TEXT("Гараж"),TEXT("Графика"),TEXT("Управление"),TEXT("Звук"),TEXT("Выйти из игры?"),TEXT("Клавиши"),TEXT("Параметры"),TEXT("Детали графики"),TEXT("Мастерская")};
@@ -659,7 +924,7 @@ void ARearlineHUD::DrawHUD(){
             if(Active){
                 Box(54,Y,475,42,Accent);
                 Line(530,Y+2,521,Y+40,Ink,5);
-            }else Box(58,Y+43,456,.75,FLinearColor(1,1,1,.12));
+            }else Box(58,Y+43,456,.75f,FLinearColor(1,1,1,.12f));
             Txt(72,Y+9,18,Items[I],Active?Ink:Snow,true);
             if(B->Page==P::Home && I==6){
                 const TCHAR* Names[]={TEXT("REARLINE"),TEXT("CJ"),TEXT("Street")};
@@ -708,14 +973,14 @@ void ARearlineHUD::DrawHUD(){
     Txt(33,H-121,58,Speed,Snow,true);
     Txt(39+Speed.Len()*34,H-86,16,TEXT("км/ч"),Mist,true);
     Txt(295,H-92,21,R.vehicle?FString::Printf(TEXT("%d   /   %d"),S.gear,R.bike().gears):TEXT("CVT"),Ice,true,true);
-    for(int I=0;I<34;I++)Line(39+I*7.6f,H-46,42+I*7.6f,H-55,I<34*S.rpm()/R.bike().redline?(I>28?Hot:Ice):FLinearColor(1,1,1,.33),4);
+    for(int I=0;I<34;I++)Line(39+I*7.6f,H-46,42+I*7.6f,H-55,I<34*S.rpm()/R.bike().redline?(I>28?Hot:Ice):FLinearColor(1,1,1,.33f),4);
     if(!B->Minimal){
         Txt(36,H-36,14,FString::Printf(TEXT("%.0f об/мин     Газ %.0f%%     Тормоза %.0f / %.0f%%"),S.rpm(),S.input.throttle*100,S.input.front*100,S.input.rear*100),Snow);
         Txt(W-36,H-129,16,FString::Printf(TEXT("%s    /    Рекорд %.2f с"),Poses[int(S.input.stance)],S.record.time),Mist,true,true);
         Txt(W-36,H-36,14,FString::Printf(TEXT("Подъём %.1f°    Наклон %.1f°    Баланс %.1f°"),B->LiftDegrees,FMath::Abs(S.lean/rl::deg)<.05?0.:S.lean/rl::deg,B->BalanceDegrees),Snow,false,true);
     }
     Txt(W-36,H-101,31,FString::Printf(TEXT("%.2f с     %.1f м"),Run.time,Run.distance),Snow,true,true);
-    Box(W-312,H-53,276,3,FLinearColor(1,1,1,.36));
+    Box(W-312,H-53,276,3,FLinearColor(1,1,1,.36f));
     auto Meter=[&](float Angle,FLinearColor Color){Box(W-312+276*FMath::Clamp(Angle/90.f,0.f,1.f),H-59,3,15,Color);};
     Meter(B->BalanceDegrees,Ice);Meter(B->LiftDegrees,Snow);
     FString Status;

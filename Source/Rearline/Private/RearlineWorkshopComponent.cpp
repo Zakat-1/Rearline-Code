@@ -9,6 +9,11 @@
 #include "Engine/StaticMesh.h"
 #include "Materials/MaterialInstanceDynamic.h"
 
+#include "Components/RectLightComponent.h"
+#include "Misc/FileHelper.h"
+#include "Vinyl.inl"
+#include "PaintStudio.inl"
+#include "Closet.inl"
 namespace {
 // Vehicles use joined meshes. Split in component space (centimetres), retaining UV seams.
 int PaintGroup(int Id,int Piece,const FString& Name,FVector P){
@@ -60,7 +65,7 @@ void FWorkshop::Config(bool Write){
             GConfig->GetString(*Section,TEXT("Current"),Value,GGameUserSettingsIni);
             Current[I].Decode(Value);
             GConfig->GetArray(*Section,TEXT("Looks"),Names[I],GGameUserSettingsIni);
-            Names[I].RemoveAll([](const FString& Entry){return Entry.Len()<107||Entry[105]!='_';});
+            Names[I].RemoveAll([](const FString& Entry){return Entry.Len()<107||!Entry.Contains(TEXT("_"));});
         }
     }
     if(Write)GConfig->Flush(false,GGameUserSettingsIni);
@@ -70,18 +75,21 @@ void FWorkshop::Save(int Id,int Action){
     if(Action==6 && !Draft.IsEmpty()){
         Items.Add(Current[Id].Encode()+TEXT("_")+Draft);Slot=Items.Num()-1;
     }else if(Items.IsValidIndex(Slot)){
-        if(Action==7)Current[Id].Decode(Items[Slot].Left(105));
-        if(Action==8 && !Draft.IsEmpty())Items[Slot]=Items[Slot].Left(106)+Draft;
+        if(Action==7)Current[Id].Decode(Items[Slot].Left(Items[Slot].Find(TEXT("_"))));
+        if(Action==8 && !Draft.IsEmpty())Items[Slot]=Items[Slot].Left(Items[Slot].Find(TEXT("_"))+1)+Draft;
         if(Action==9){Items.RemoveAt(Slot);Slot=0;}
     }
     Config(true);
 }
 void URearlineWorkshopComponent::BuildFinish(){
     auto& Bike = *CastChecked<ARearlinePawn>(GetOwner());
+    DrawBrush(false);Shop.Preview=Shop.KitHover=Shop.Selected=-1;
+    for(auto M:Prints)if(M.IsValid())M->DestroyComponent();
+    Prints.Reset();
     for(auto M:Shop.Pieces)if(M.IsValid())M->DestroyComponent();
     Shop.Pieces.Reset();Shop.Slices.Reset();Shop.LastFlex=-1;
     const auto& Spec=Shop.Current[Bike.BikeId];
-    bool Custom=!Spec.Rail;
+    bool Custom=!Spec.Rail||Spec.Kit||Spec.Layers.Num();
     for(auto C:Spec.Paint)Custom|=C.A>0;
     if(!Custom && Bike.Page!=ARearlinePawn::Panel::Paint)return;
     for(int PartId=rl::Chassis;PartId<=(Bike.BikeId?rl::FrontWheel:rl::Moving);++PartId){
@@ -183,7 +191,7 @@ void URearlineWorkshopComponent::BuildFinish(){
         }
     }
     UE_LOG(LogTemp,Display,TEXT("FINISH bike=%d slices=%d rail=%d mask=%x"),Bike.BikeId,Shop.Slices.Num(),Spec.Rail,Mask);
-    PaintFinish();
+    PaintFinish();PrintLayers();
 }
 void URearlineWorkshopComponent::PaintFinish(){
     auto& Bike = *CastChecked<ARearlinePawn>(GetOwner());
@@ -193,6 +201,14 @@ void URearlineWorkshopComponent::PaintFinish(){
     for(auto& Piece:Shop.Slices){
         int G=Piece.Group;
         auto C=Spec.Paint[G];
+        const int Kit=Shop.KitHover>=0?Shop.KitHover:Spec.Kit;
+        const auto& Kits=Collections[Bike.BikeId];
+        if(Kit&&(Shop.KitHover>0||!C.A)){
+            if(G==0||G==8||G==12)C=StudioRGB(Kits[Kit].Body);
+            if(G==1||G==2)C=StudioRGB(Kits[Kit].Trim);
+            if(G==3)C=StudioRGB(Kits[Kit].Accent);
+        }
+        if(Shop.Preview>=0&&G==Shop.Part)C=StudioColor(Shop.Preview);
         if(!C.A){Piece.Mesh->SetMaterial(Piece.Index,Piece.Original.Get());continue;}
         if(!Piece.Color.IsValid())Piece.Color=UMaterialInstanceDynamic::Create(Mat,this);
         Piece.Color->SetVectorParameterValue(TEXT("Tint"),FLinearColor::FromSRGBColor(C));
@@ -201,10 +217,11 @@ void URearlineWorkshopComponent::PaintFinish(){
         Piece.Mesh->SetMaterial(Piece.Index,Piece.Color.Get());
     }
     if(Bike.BikeId && Spec.Rail){
-        if(Spec.Paint[5].A){
+        const FColor RailTint=Shop.Preview>=0&&Shop.Part==5?StudioColor(Shop.Preview):Spec.Paint[5];
+        if(RailTint.A){
             if(!RailMaterial) RailMaterial=UMaterialInstanceDynamic::Create(Mat,this);
             if(!RailMaterial) return;
-            RailMaterial->SetVectorParameterValue(TEXT("Tint"),FLinearColor::FromSRGBColor(Spec.Paint[5]));
+            RailMaterial->SetVectorParameterValue(TEXT("Tint"),FLinearColor::FromSRGBColor(RailTint));
             Bike.Parts[rl::Chassis]->SetMaterial(0,RailMaterial);
         }else Bike.Parts[rl::Chassis]->SetMaterial(0,Bike.Surface);
     }
@@ -226,12 +243,12 @@ void URearlineWorkshopComponent::FlexTail(){
         Piece.Mesh->UpdateMeshSection(Piece.Index,Points,TArray<FVector>(),TArray<FVector2D>(),TArray<FColor>(),TArray<FProcMeshTangent>());
     }
 }
-FString FWorkshop::ColorName()const{return Swatch<0?(Swatch==-1?TEXT("Заводской"):TEXT("Свой цвет")):Chips[Swatch].Name;}
+FString FWorkshop::ColorName()const{return Swatch<0?(Swatch==-1?TEXT("Заводской"):TEXT("Свой цвет")):Swatch<32?Chips[Swatch].Name:TEXT("Спектр");}
 void FWorkshop::Select(int NewPart,int Bike){
     Part=(NewPart+13)%13;Wide=false;Zoom=1;
     FColor C=Current[Bike].Paint[Part];
     Swatch=C.A?-2:-1;
-    for(int I=0;I<32;++I)if(C==Chips[I].Value())Swatch=I;
+    for(int I=0;I<160;++I)if(C==StudioColor(I))Swatch=I;
     if(C.A){
         auto HSV=FLinearColor(C.R/255.f,C.G/255.f,C.B/255.f).LinearRGBToHSV();
         if(HSV.G>.001f)Hue=HSV.R;
@@ -242,8 +259,8 @@ void FWorkshop::Focus(int Bike,float Dt){
     const double L=rl::spec(Bike).base*100.,Z=Bike==0?24.:32.,H=Bike==0?78.:Bike==1?93.:82.;
     const FVector Centers[]={{Bike?82.:101.,0,H},{56,0,58},{L,0,Z},{L,0,Z},{L-30,0,H+32},{-29,0,Bike?98.:70.},{Bike?57.:-11.,0,Bike?41.:60.},{Bike?50.:20.,0,H},{L,0,Bike==1?89.:Z+22},{80,0,55},{L-7,0,Z+22},{20,0,Bike==1?78.:38.},{Bike?74.:108.,0,H+4}};
     const float Distance[]={209,183,145,98,148,132,110,149,155,167,155,170,174};
-    const bool Full=Wide||Library;
+    const bool Full=Wide||Library||Tool==1;
     double A=Dt<=0?1.:1.-std::exp(-10.*Dt);
     Aim+=( (Full?FVector(61,0,75):Centers[Part])-Aim)*A;
-    Depth+=((Full?341.:Distance[Part])*Zoom-Depth)*A;
+    Depth+=((Full?319.:Distance[Part])*Zoom-Depth)*A;
 }

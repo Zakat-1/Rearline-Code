@@ -1,0 +1,268 @@
+#include "Components/PoseableMeshComponent.h"
+#include "RearlinePresentation.h"
+void ARearlinePawn::Dress(){
+    // Pose in the bay, independent of the player's parked walk state.
+    Walker={};Walker.out=true;Walker.blend=1;
+    Walker.pos=Simulation.s.frame().at({.63,0,0});
+    for(int I=0;I<2;I++)Walker.foot[I].point=Walker.pos+rl::Vec{I?.055:-.055,I?.128:-.128,rl::Walk::sole};
+    Walker.clock=StudioClock;
+    Walker.pose(Simulation,Geometry,CameraState);
+    auto& Body=Geometry.bones;
+    const double Rest=FMath::Sin(StudioClock*1.65);
+    Body.hip.y+=.023+.006*Rest;
+    Body.chest.y+=.014;Body.chest.z+=.003*Rest;
+    Body.helmet.y+=.012;
+    for(int I=0;I<2;I++){
+        double Sign=I?1.:-1.;
+        Body.shoulder[I].z+=.003*Rest-Sign*.009;
+        Body.elbow[I].y+=Sign*.018;Body.wrist[I].y+=Sign*.033;
+        Body.wrist[I].x+=.019*Sign+.008*Rest;
+    }
+    WalkerPose.Weight=0;bWalkerPosePending=false;
+    if(WalkerBody.IsValid())WalkerBody->SetVisibility(false);
+    Parts[rl::Rider]->SetWorldLocation(Parts[rl::Chassis]->GetComponentLocation()+FVector(0,0,5000));
+    Parts[rl::Rider]->SetVisibility(true);
+    if(LoadedRider)PoseRider();
+    UpdateGear();
+}
+void ARearlinePawn::FitGear(){
+    if(Gear.Num()!=14)return;
+    if(!LoadedRider&&!View.inspect&&(Outfit[0][2]||Outfit[0][3]||FabricKey>0))PoseRider();
+    const auto& O=Outfit[LoadedRider];
+    const int Top=O[0],Pants=O[2],Shoes=O[3],Head=O[4];
+    const bool Hide=View.inspect;
+    const bool Pov=View.mode==1&&!Walker.active()&&!Simulation.s.crashed;
+    FString Key=FString::FromInt(LoadedRider);
+    for(int V:O)Key+=FString::Printf(TEXT("_%d"),V);
+    if(Top)Gear[0]->SetVisibility(false);
+    if(Head)Gear[1]->SetVisibility(false);
+    for(int K:{2,8}){
+        if(Top){Gear[K]->SetVisibility(false);Gear[K+1]->SetVisibility(false);}
+        if(Pants){Gear[K+3]->SetVisibility(false);Gear[K+4]->SetVisibility(false);}
+        if(Shoes)Gear[K+5]->SetVisibility(false);
+    }
+    if(Key==Worn){
+        for(auto M:Clothing)if(M.IsValid())M->SetVisibility(!Hide&&(!Pov||M->GetAttachParent()!=Gear[1].Get()));
+        return;
+    }
+    for(auto M:Clothing)if(M.IsValid())M->DestroyComponent();
+    Clothing.Reset();Worn=Key;Jersey.Reset();PatternRest.Reset();PatternNormals.Reset();SleeveWeight.Reset();
+    Hem=HemVelocity=FVector::ZeroVector;
+    if(!Dressed())return;
+    auto* Base=LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/Rearline/Drive/M_Refinish.M_Refinish"));
+    if(!Base)return;
+    auto Add=[&](int Part,FProcMeshSection& S,uint32 Color,float Rough=.86f){
+        auto* M=NewObject<UProceduralMeshComponent>(this);
+        M->SetupAttachment(Gear[Part]);M->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        M->SetCanEverAffectNavigation(false);M->RegisterComponent();
+        S.bEnableCollision=false;
+        if(Surface&&Rough>.75f&&Part!=1){
+            auto Dye=FLinearColor::FromSRGBColor(StudioRGB(Color));
+            for(auto& Point:S.ProcVertexBuffer){
+                const auto& P=Point.Position;
+                float Noise=float(FMath::PerlinNoise3D(P*.8)*.055+FMath::PerlinNoise3D(P*2.7)*.055);
+                auto T=Dye*(.78f+Noise);
+                if(Part==0&&Top==4){
+                    double Sleeve=(FMath::Abs(P.Y)-19)*.380188+(41.5-P.Z)*.924909;
+                    if((FMath::Abs(P.Y)>22&&Sleeve>10&&Sleeve<13)||P.Z<-4.5)T=FLinearColor(.74f,.72f,.66f);
+                }T.A=1.f;Point.Color=T.ToFColor(false);
+                Point.UV0=FVector2D(Rough,0);
+            }
+            if(Part==0&&SleeveWeight.Num()&&!Jersey.IsValid()){
+                Jersey=M;
+                for(auto& Point:S.ProcVertexBuffer){PatternRest.Add(Point.Position);PatternNormals.Add(Point.Normal);}
+            }
+            M->SetProcMeshSection(0,S);M->SetMaterial(0,Surface);
+            M->SetVisibility(!Hide);Clothing.Add(M);return;
+        }
+        M->SetProcMeshSection(0,S);
+        auto* Fabric=UMaterialInstanceDynamic::Create(Base,M);
+        Fabric->SetVectorParameterValue(TEXT("Tint"),FLinearColor::FromSRGBColor(StudioRGB(Color)));
+        Fabric->SetScalarParameterValue(TEXT("Finish"),Rough);
+        Fabric->SetScalarParameterValue(TEXT("Metal"),Rough<.15f?.78f:0.f);
+        M->SetMaterial(0,Fabric);M->SetVisibility(!Hide&&(!Pov||Part!=1));Clothing.Add(M);
+    };
+    struct Ring {double Z,X,Y,Shift=0;};
+    auto Cut=[&](int Part,uint32 Color,std::initializer_list<Ring> Profile,float Rough=.86f){
+        FProcMeshSection S;
+        constexpr int N=64;
+        int Start=0;
+        TArray<Ring> Rows;
+        for(auto R:Profile){
+            if(Rows.Num()&&Rough>.75f){
+                auto Last=Rows.Last();
+                int Steps=FMath::CeilToInt(R.Z-Last.Z);
+                for(int Step=1;Step<Steps;Step++){
+                    double T=double(Step)/Steps;
+                    Rows.Add({Last.Z+(R.Z-Last.Z)*T,Last.X+(R.X-Last.X)*T,Last.Y+(R.Y-Last.Y)*T,Last.Shift+(R.Shift-Last.Shift)*T});
+                }
+            }
+            Rows.Add(R);
+        }
+        for(auto R:Rows){
+            for(int J=0;J<N;++J){
+                double A=2.*PI*J/N,C=FMath::Cos(A),D=FMath::Sin(A);
+                double Fold=Rough>.75f?.018*FMath::Cos(9*A+R.Z*.25)+.012*FMath::Sin(13*A-R.Z*.46):0.;
+                if(Part==0&&R.Z<22&&R.Z>0){
+                    double Phase=R.Z*1.14+3*FMath::Sin(A*2.)+2*FMath::Sin(A*3.+R.Z*.09);
+                    double Crease=FMath::Pow(.5+.5*FMath::Cos(Phase),5.);
+                    Fold+=(.021-.072*Crease)*FMath::Sin(R.Z*PI/22.);
+                }
+                auto& V=S.ProcVertexBuffer.AddDefaulted_GetRef();
+                V.Position={R.Shift+R.X*C*(1+Fold),R.Y*D*(1+Fold),R.Z};
+                V.Color=FColor::White;V.Normal=FVector(C/R.X,D/R.Y,0).GetSafeNormal();S.SectionLocalBox+=V.Position;
+                if(Start){
+                    int L=Start+J,H=Start+(J+1)%N;
+                    for(int Id:{L-N,L,H,H,H-N,L-N})S.ProcIndexBuffer.Add(Id);
+                }
+            }
+            Start+=N;
+        }
+        for(int I=N;I<Start-N;I++){
+            auto& V=S.ProcVertexBuffer[I];
+            auto Along=S.ProcVertexBuffer[I+N].Position-S.ProcVertexBuffer[I-N].Position;
+            auto Around=S.ProcVertexBuffer[I+(I%N==N-1?1-N:1)].Position-S.ProcVertexBuffer[I+(I%N==0?N-1:-1)].Position;
+            V.Normal=(Around^Along).GetSafeNormal();
+        }
+        Add(Part,S,Color,Rough);
+    };
+    const uint32 Cloth[]={0x191b22,0xe5e2d9,0x293d84,0x871f39,0x54329a,0x126b6b,0xf57827,0x87907a,0xea5098,0x434855,0xb7e827,0x93c4e7};
+    const uint32 Fabric=Cloth[O[1]],Skin=LoadedRider==1?0x774832:0xbc886b;
+    bool Hood=Top==1||Top==4;
+    auto ImportCut=[&](const TCHAR* Name,int Part,uint32 Paint,float Finish){
+        TArray<uint8> Bytes;
+        const FString File=FPaths::ProjectContentDir()/TEXT("Riders")/Name;
+        if(!FFileHelper::LoadFileToArray(Bytes,*File)||Bytes.Num()<12||FMemory::Memcmp(Bytes.GetData(),"CUT1",4))return false;
+        const uint32* H=reinterpret_cast<const uint32*>(Bytes.GetData());
+        const int32 Count=H[1],Tris=H[2];
+        if(Count<3||Count>100000||Tris<1||Tris>300000||Bytes.Num()!=12+28*Count+12*Tris)return false;
+        const auto* Indices=H+3+Count*7;
+        for(int I=0;I<Tris*3;I++)if(Indices[I]>=uint32(Count))return false;
+        FProcMeshSection S;
+        S.ProcIndexBuffer.Append(Indices,Tris*3);
+        S.ProcVertexBuffer.Reserve(Count);
+        for(int I=0;I<Count;I++){
+            const float* P=reinterpret_cast<const float*>(H+3+7*I);
+            auto& V=S.ProcVertexBuffer.AddDefaulted_GetRef();
+            V.Position={P[0],P[1],P[2]};V.Normal={P[3],P[4],P[5]};
+            V.Color=FColor::White;
+            V.Tangent=FProcMeshTangent((FVector::RightVector-V.Normal*V.Normal.Y).GetSafeNormal(),false);
+            S.SectionLocalBox+=V.Position;
+            if(Part==0)SleeveWeight.Add(P[6]);
+        }
+        Add(Part,S,Paint,Finish);
+        return true;
+    };
+    if(Top){
+        if(!ImportCut(Hood?TEXT("Heavy.cut"):Top==2?TEXT("Box.cut"):TEXT("Track.cut"),0,Fabric,.86f)){
+            UE_LOG(LogTemp,Error,TEXT("GARMENT_LOAD_FAILED %d"),Top);
+            Gear[0]->SetVisibility(!LoadedRider&&!Hide);
+            return;
+        }
+        const double W=Hood?22.:Top==2?20.5:19.;
+        if(!LoadedRider)Cut(0,0x15161a,{{43,8,9},{47,7,8},{54,6,7},{56,5,6}},.65f);
+        if(Hood){
+            FProcMeshSection Cord;
+            for(double Side:{-1.,1.}){
+                for(int I=0;I<=32;I++){
+                    const double T=I/32.;
+                    double Z=48-(15+Side*1.6)*T;
+                    double X=14.9-6.1*FMath::Pow(1.-T,3.);
+                    double Y=Side*(6.1+.4*FMath::Sin(T*6.));
+                    int Start=Cord.ProcVertexBuffer.Num();
+                    for(int J=0;J<10;J++){
+                        double A=2*PI*J/10.,R=I>=30?.32:.21;
+                        auto& V=Cord.ProcVertexBuffer.AddDefaulted_GetRef();
+                        V.Normal={FMath::Cos(A),FMath::Sin(A),0};
+                        V.Position=FVector(X,Y,Z)+V.Normal*R;V.Color=FColor::White;Cord.SectionLocalBox+=V.Position;
+                        if(I){int L=Start+J,H=Start+(J+1)%10;
+                            for(int K:{L-10,H,L,L-10,H-10,H})Cord.ProcIndexBuffer.Add(K);}
+                    }
+                }
+            }
+            Add(0,Cord,O[1]==1?0x28272a:0xd9d8d1,.71f);
+        }
+        if(O[5]){
+            FProcMeshSection S;
+            for(auto& Mark:Artwork(13+O[5])){
+                int Start=S.ProcVertexBuffer.Num();
+                for(auto UV:Mark.P){
+                    auto& V=S.ProcVertexBuffer.AddDefaulted_GetRef();
+                    double Y=-UV.X*25,Z=28+UV.Y*25;
+                    V.Position={(Hood?14.96:13.97)*FMath::Sqrt(1-Y*Y/(W*W)),Y,Z};
+                    V.Normal=FVector(1,Y/W,0).GetSafeNormal();V.Color=FColor::White;S.SectionLocalBox+=V.Position;
+                }
+                for(int I:{0,1,2,0,2,3,2,1,0,3,2,0})S.ProcIndexBuffer.Add(Start+I);
+            }
+            Add(0,S, O[1]==1||O[1]>=10?0x151822:0xf8f8ef,.62f);
+        }
+    }
+    for(int K:{2,8}){
+        if(Top){
+            if(!LoadedRider&&!Hood)Cut(K,Top!=3?Fabric:Skin,{{-6,1,1},{-4,5,5},{1,7,7},{10,7,7},{17,6.5,6.5},{22,Top==2?4.:6.,Top==2?4.:6.},{31,Top==2?3.:5.,Top==2?3.:5.},{35,Top==2?2.:4.,Top==2?2.:4.},{37,1,1}});
+            if(!LoadedRider&&Top==2)Cut(K,Skin,{{16,6.9,6.9},{20,7,7},{24,6.5,6.5},{32,5.6,5.6},{36,4,4},{38,1,1}});
+            if(!LoadedRider&&!Hood)Cut(K+1,Skin,{{-4,2,2},{0,5.4,5.4},{4,5.9,5.9},{10,5.7,5.7},{17,4.4,4.4},{25,3.8,3.8},{30,3,3}});
+        }
+    }
+    if(Head){
+        Cut(1,0x111217,{{-21,9,9},{-18,8,8},{-16,7,7},{-14,6.6,7},{-12,7,7},{-11,7.6,7.5,1},{-10,8,8,2},{-9,9,8.5,2},{-8,10,9,2},{-4,11,10,2},{0,12,10,1},{7,12,10},{12,8,8},{15,1,1}});
+        if(Head>1){
+            Cut(1,Head==4?0xf0f0eb:0x171b23,{{0,17,14},{1,17,14},{2,15,13},{8,14,12},{12,11,10},{15,7,7},{16,.1,.1}},.31f);
+            Cut(1,0x111215,{{-.6,17.1,14.3},{.4,17.5,14.5},{1.4,17.1,14.3}},.5f);
+            Cut(1,0x24252a,{{-4.8,12.4,11.8,-.4},{-.6,12.4,11.8,-.4}},.6f);
+        }
+        if(!ImportCut(TEXT("rim.cut"),1,0x151721,.34f) ||
+           !ImportCut(TEXT("glass.cut"),1,Head==3?0x0472b9:Head==4?0xde5827:0x282f38,.09f))
+            UE_LOG(LogTemp,Error,TEXT("GARMENT_LOAD_FAILED optics"));
+    }
+}
+void ARearlinePawn::Drape(float Dt){
+    if(!Jersey.IsValid()||View.inspect||Dt<=0||!PatternRest.Num())return;
+    const auto& Motion=Simulation.s;
+    const double Speed=Walker.active()?Walker.vel.len():Motion.speed;
+    const double Airflow=FMath::Clamp(Speed*Speed/625.,0.,1.);
+    const auto Inertia=Walker.active()?Walker.accel:rl::Vec{Motion.accel,Motion.omega.z*Speed,Motion.bump};
+    const double Clock=Page==Panel::Closet?StudioClock:Walker.active()?Walker.clock:Motion.elapsed;
+    FVector Goal=FVector(-Inertia.x*.08-Airflow,-Inertia.y*.09,-Inertia.z*.06+Airflow).GetClampedToMaxSize(1.7);
+    if(Page==Panel::Closet)Goal=FVector(.12*FMath::Sin(Clock*1.65),0,0);
+    // Closed-form critical damping. The neckline stays pinned to the shoulders.
+    constexpr double Rate=14.;
+    FVector Error=Hem-Goal,Blend=HemVelocity+Error*Rate;
+    double Decay=FMath::Exp(-Rate*Dt);
+    Hem=Goal+(Error+Blend*Dt)*Decay;
+    HemVelocity=(HemVelocity-Blend*(Rate*Dt))*Decay;
+    // Each sleeve is bound to the same rest pose as Tailor.py. Transform its
+    // elbow overlap by both segments, then blend the armhole into the yoke.
+    const auto Root=Gear[0]->GetRelativeTransform();
+    FTransform Frames[4];
+    for(int K=0;K<4;K++)Frames[K]=Gear[(K<2?2:8)+K%2]->GetRelativeTransform();
+    PatternNow.SetNumUninitialized(PatternRest.Num());
+    PatternDeformed.SetNumUninitialized(PatternRest.Num());
+    for(int I=0;I<PatternRest.Num();I++){
+        FVector P=PatternRest[I],N=PatternNormals[I];
+        const double W=SleeveWeight[I];
+        if(W>0){
+            const int Arm=P.Y>0?2:0;
+            const double Side=Arm?1.:-1.;
+            constexpr double C=.92490905986,S=.38018841512;
+            const FVector Along(0,Side*S,-C),Across(0,C,Side*S);
+            const FVector D=P-FVector(0,Side*19,41.5);
+            const double Length=D|Along;
+            const double Flex=FMath::SmoothStep(26.,38.,Length);
+            FVector A(-D.X,D|Across,Length),B=A;B.Z-=32.3;
+            FVector M(-N.X,N|Across,N|Along);
+            const FVector Placed=FMath::Lerp(Frames[Arm].TransformPosition(A),Frames[Arm+1].TransformPosition(B),Flex);
+            const FVector Facing=FMath::Lerp(Frames[Arm].TransformVectorNoScale(M),Frames[Arm+1].TransformVectorNoScale(M),Flex);
+            P=FMath::Lerp(P,Root.InverseTransformPosition(Placed),W);
+            N=FMath::Lerp(N,Root.InverseTransformVectorNoScale(Facing),W).GetSafeNormal();
+        }
+        double Free=(1.-W)*(1.-FMath::SmoothStep(-6.,22.,P.Z));
+        if(Free>0.){
+            double Wave=FMath::Sin(Clock*16.+P.Y*.34+P.Z*.39);
+            P+=(Hem+FVector(.45*Wave,0,.65*Wave)*Airflow)*Free;
+        }
+        PatternNow[I]=P;
+        PatternDeformed[I]=N;
+    }
+    Jersey->UpdateMeshSection(0,PatternNow,PatternDeformed,TArray<FVector2D>{},TArray<FColor>{},TArray<FProcMeshTangent>{});
+}
